@@ -4,12 +4,59 @@ A shared "pay later" book on Stellar: a seller records a debt, the buyer confirm
 
 ## Status (honest)
 
-- **Layer 1 (debt flow): built, unit-tested, and deployed to testnet** with a live create → accept → pay run (details below). The Layer 1 deployment is from commit `bd936c5`.
-- **Layer 2 (group guarantee, up to 5 vouchers): built and unit-tested locally** (34 tests pass). The group-guarantee build includes `vouch`, `claim` and `get_guarantees` with proportional loss and exact rounding; the testnet deployment section is updated once the new build is live. The old Layer 1 contract does not include Layer 2.
+- **Layer 1 (debt flow): built, unit-tested, and deployed to testnet** (live create → accept → pay run recorded below on the original Layer 1 deployment from commit `bd936c5`).
+- **Layer 2 (group guarantee, up to 5 vouchers): built, unit-tested (34 tests pass), and deployed to testnet** from commit `fdcded4`. The live group-guarantee contract has `vouch`, `claim` and `get_guarantees` with proportional loss and exact rounding, and was exercised in a real 3-voucher create → accept → vouch ×3 → partial payments → claim run (details below). Buyer/seller/late vouch rejections and sixth-voucher rejection are covered by the unit tests; the live run focused on the happy path and rounding.
 - **Layer 3 (AI entry with Groq): not started.**
 - **Layer 4 (cross-chain top-up): not started.**
-- **Web app and server: not started.**
+- **Web app and server: not started.** There is no UI yet (no progress bar/backing list, WhatsApp reminder, shareable history page, or voucher loss warning screen); those follow when the app is built. The contract enforces the rules today.
 - Names and item details are intentionally off-chain; nothing in this repo stores them yet.
+
+## Testnet deployment (Layer 2 group guarantee build)
+
+- **Contract ID:** `CD3FXWZR4H66QTIDWRZUJ646BV27HOAI3YZPIHDQCY7GEJCS2L6W4L3O`
+- **Deployed from commit:** `fdcded4` (Layer 2 group guarantee)
+- **Network:** testnet (`Test SDF Network ; September 2015`, Protocol 30)
+- **WASM hash:** `959283af34a55c671960ceb2bd30531e03b5bb2ea7dd508d7a64cd26d5a16d2f` (27,710 bytes)
+- **Constructor:** `token = CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` (USDC SAC), `grace_period = 30` seconds
+- **Public test accounts (keys are not in the repo):**
+  - seller / deployer: `GAYSE3S5Q3C5V5Q5QSXG3R4OA5F7NG2HYSS66KXI2P5TH6S3ZCCH6DFJ`
+  - buyer: `GBAFVYMBYH5HKJA3EMVLC7JKXSNMSTKASTB6DDASQXOFMCO54KITAX2A`
+  - voucher 1: `GCZAXP5MU6QWMSH26ZGHNPPJ7CQ5L6W7XNIS26VHVMFLYX2U46LQHVOW`
+  - voucher 2: `GDIATVLIKH3G2SBOVXAXFY2I5YTNWVLFSZXF7Z3FELO546TAY7UX2C3R`
+  - voucher 3: `GDZ6P5M2SJCQS2IGQU5EZME7AUW5VA6MZT3VSMP5QLB3DKHBJ2ZHTWJF`
+
+Voucher accounts were funded with test XLM via Friendbot, given a USDC trustline, and sent 2 USDC each from the buyer. Debt #1 is 5 USDC (`50,000,000` base units), due `1798293708`, with a 30-second grace period (claim allowed strictly after `1798293738`).
+
+| Step | Transaction hash (testnet) | Ledger | Result |
+| --- | --- | --- | --- |
+| Upload WASM | `3beef12de06b82287eced0f206c24ebc77f8f370f043661d185a968019c1c4ca` | 6453970 | SUCCESS |
+| Deploy contract (token + grace period) | `b503c9c9942b3074d59b9d8bdb9ee4c721257191ecc6104ce5fd262a1bd0ebe8` | 6453972 | SUCCESS |
+| `create_debt` (seller): debt #1, 5 USDC, due `1798293708` | `4fdce496357be6bbb588e7cff897e0ed5437bcdc0e7e5be851a10a4cba20c4b6` | 6453975 | SUCCESS |
+| `accept` (buyer): debt #1 | `7bc57a3fdda424a7a5395d283dab9ee0afa9dd6e091a85f0256801141c7f1370` | 6453976 | SUCCESS |
+| `pay` (buyer, partial): `10,000,001` base units (1.0000001 USDC), remaining `39,999,999` | `e8445f2fa8760708a65704ecc699d419bbc8f4fcd9e825e3d1757b7769222777` | 6453979 | SUCCESS |
+| `vouch` (voucher 1): `12,000,000` base units (1.2 USDC), total locked `12,000,000` | `32037f0e40fecc55f9a7f405fb23f775d4d1998efcfa52d3a8629534886a2958` | 6453983 | SUCCESS |
+| `vouch` (voucher 2): `10,000,000` base units (1.0 USDC), total locked `22,000,000` | `c4b8299ce92edc1060d0c55cc1380254ffe85e51d75293402233af303165d0c0` | 6453984 | SUCCESS |
+| `vouch` (voucher 3): `8,000,000` base units (0.8 USDC), total locked `30,000,000` | `52320ce01568f0d4dc537eb76266cea3bfec5d17305989b7faabf6ba4e55d6b1` | 6453985 | SUCCESS |
+| `pay` (buyer, partial): `12,000,000` base units (1.2 USDC), remaining `27,999,999` | `c01743b020537c59fc1c3be88e6353522569101d37495f809366f2712d945817` | 6453987 | SUCCESS |
+| `claim` (seller): after `due + 30s`, at `1798293750` | `2170eeb554141a31a37f534b295976122d8a66be04dcff3c5bf3266d0bfeeb48` | 6454018 | SUCCESS |
+
+All ten transactions were re-checked with testnet RPC `getTransaction` and returned `status: SUCCESS`.
+
+After the run:
+
+- `get_debt(1)` returned `status: Claimed`, `balance: 0`, `pending_cash: 0`, `guarantee_claimed: true`, `guarantee_claimed_amount: 27999999`, `settled_at: 1798293750`, and two `OnChain` payments (`10000001` and `12000000`).
+- `claim` paid the seller `27,999,999` base units (the remaining balance, which was less than the `30,000,000` total backing) and cleared pending cash `0`.
+- `get_guarantees(1)` returned all three entries as `Claimed`:
+
+| Voucher | Locked | Loss | Returned |
+| --- | --- | --- | --- |
+| 1 | `12,000,000` | `11,200,000` | `800,000` |
+| 2 | `10,000,000` | `9,333,333` | `666,667` |
+| 3 | `8,000,000` | `7,466,666` | `533,334` |
+
+Losses sum to `27,999,999` (exactly the payout) and returns sum to `2,000,001`; losses + returns = `30,000,000` locked. In base units the floor shares were `11,199,999`, `9,333,333`, `7,466,666` (sum `27,999,998`); the one leftover base unit went to voucher 1, making `11,200,000`.
+
+Final USDC balances: seller `70,000,000` (7 USDC), buyer `897,999,999` (89.7999999 USDC), voucher 1 `8,800,000`, voucher 2 `10,666,667`, voucher 3 `12,533,334`, contract `0`. Raw transactions are viewable at `https://stellar.expert/explorer/testnet/tx/<hash>`.
 
 ## Testnet deployment (Layer 1 build — historical)
 
@@ -31,7 +78,7 @@ A shared "pay later" book on Stellar: a seller records a debt, the buyer confirm
 
 After the run, `get_debt(1)` returned `status: PaidOnTime`, `balance: 0`, one `OnChain` payment of `20000000` base units (2 USDC), and the buyer/seller USDC balances were 98 and 2 respectively. Raw transactions are viewable at `https://stellar.expert/explorer/testnet/tx/<hash>`.
 
-This deployment is the Layer 1 build only (constructor `__constructor(token)`). The Layer 2 group-guarantee build adds `grace_period` to the constructor and needs its own deployment and fresh transaction hashes.
+This is the older Layer 1 deployment only (constructor `__constructor(token)`); it has no `vouch` / `claim`. The current group-guarantee contract is the Layer 2 deployment above.
 
 ## Toolchain
 
@@ -51,7 +98,7 @@ The contract is deployed with the token address and the claim grace period (seco
 __constructor(token: Address, grace_period: u64)
 ```
 
-For the demo, a short grace period is fine (the brief allows 3 days; tests use `3 * 24 * 60 * 60`).
+For the demo the contract was deployed with a 30-second grace period (the brief allows 3 days; tests use `3 * 24 * 60 * 60`).
 
 Testnet USDC SAC (verified in the Stellar docs): `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`
 
