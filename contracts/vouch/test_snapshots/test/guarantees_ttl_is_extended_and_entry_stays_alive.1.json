@@ -404,7 +404,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 3801600
       },
       {
         "entry": {
@@ -416,7 +416,7 @@
               "key": {
                 "vec": [
                   {
-                    "symbol": "Guarantee"
+                    "symbol": "Guarantees"
                   },
                   {
                     "u64": "1"
@@ -425,50 +425,70 @@
               },
               "durability": "persistent",
               "val": {
-                "map": [
+                "vec": [
                   {
-                    "key": {
-                      "symbol": "amount"
-                    },
-                    "val": {
-                      "i128": "400000000"
-                    }
-                  },
-                  {
-                    "key": {
-                      "symbol": "debt_id"
-                    },
-                    "val": {
-                      "u64": "1"
-                    }
-                  },
-                  {
-                    "key": {
-                      "symbol": "locked_at"
-                    },
-                    "val": {
-                      "u64": "1800000000"
-                    }
-                  },
-                  {
-                    "key": {
-                      "symbol": "status"
-                    },
-                    "val": {
-                      "vec": [
-                        {
-                          "symbol": "Active"
+                    "map": [
+                      {
+                        "key": {
+                          "symbol": "amount"
+                        },
+                        "val": {
+                          "i128": "400000000"
                         }
-                      ]
-                    }
-                  },
-                  {
-                    "key": {
-                      "symbol": "voucher"
-                    },
-                    "val": {
-                      "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4"
-                    }
+                      },
+                      {
+                        "key": {
+                          "symbol": "debt_id"
+                        },
+                        "val": {
+                          "u64": "1"
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "locked_at"
+                        },
+                        "val": {
+                          "u64": "1800000000"
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "loss"
+                        },
+                        "val": {
+                          "i128": "0"
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "returned"
+                        },
+                        "val": {
+                          "i128": "0"
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "status"
+                        },
+                        "val": {
+                          "vec": [
+                            {
+                              "symbol": "Active"
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "voucher"
+                        },
+                        "val": {
+                          "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4"
+                        }
+                      }
+                    ]
                   }
                 ]
               }

@@ -23,6 +23,8 @@ pub const DAY_IN_LEDGERS: u32 = 17_280;
 pub const TTL_THRESHOLD: u32 = 30 * DAY_IN_LEDGERS;
 /// Target TTL after extension: 120 days (well below the 180-day network max).
 pub const TTL_EXTEND_TO: u32 = 120 * DAY_IN_LEDGERS;
+/// Maximum number of distinct vouchers per debt.
+pub const MAX_VOUCHERS: u32 = 5;
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -38,8 +40,9 @@ pub enum DataKey {
     /// Ids of debts where the address is seller, or buyer after acceptance.
     /// Persistent storage.
     PartyDebts(Address),
-    /// The single guarantee attached to a debt. Persistent storage.
-    Guarantee(u64),
+    /// The list of guarantees (one per voucher) attached to a debt.
+    /// Persistent storage.
+    Guarantees(u64),
 }
 
 #[contracttype]
@@ -69,10 +72,15 @@ pub enum GuaranteeStatus {
 pub struct Guarantee {
     pub debt_id: u64,
     pub voucher: Address,
-    /// Amount locked in the contract.
+    /// Amount this voucher has locked in the contract.
     pub amount: i128,
     pub status: GuaranteeStatus,
+    /// When the voucher first locked funds on this debt.
     pub locked_at: u64,
+    /// Loss taken by this voucher on a claim (0 until claimed).
+    pub loss: i128,
+    /// Amount returned to this voucher on refund or claim (0 while active).
+    pub returned: i128,
 }
 
 #[contracttype]
@@ -135,11 +143,16 @@ pub enum Error {
     NoPendingCash = 10,
     NotInitialized = 11,
     Overflow = 12,
-    AlreadyVouched = 13,
+    /// The buyer or seller of the debt cannot vouch for it.
+    InvalidVoucher = 13,
     NoGuarantee = 14,
     NotClaimable = 15,
     AlreadyClaimed = 16,
     VouchExceedsOwed = 17,
+    /// The debt already has 5 distinct vouchers.
+    TooManyVouchers = 18,
+    /// Vouching is only allowed strictly before `due`.
+    VouchAfterDue = 19,
 }
 
 // --- Events -----------------------------------------------------------------
@@ -234,7 +247,10 @@ pub struct Vouched {
     pub debt_id: u64,
     #[topic]
     pub voucher: Address,
+    /// Amount added by this call.
     pub amount: i128,
+    /// Total backing on the debt after this call.
+    pub total_locked: i128,
 }
 
 #[contractevent]
@@ -252,12 +268,23 @@ pub struct GuaranteeClaimed {
     pub debt_id: u64,
     #[topic]
     pub seller: Address,
-    #[topic]
-    pub voucher: Address,
     pub paid_to_seller: i128,
-    pub returned_to_voucher: i128,
+    pub total_backing: i128,
     pub pending_cash_cleared: i128,
     pub remaining_balance: i128,
+}
+
+/// Per-voucher result of a claim: how much of the locked amount was lost to
+/// the seller and how much was returned.
+#[contractevent]
+pub struct VoucherSettled {
+    #[topic]
+    pub debt_id: u64,
+    #[topic]
+    pub voucher: Address,
+    pub locked: i128,
+    pub loss: i128,
+    pub returned: i128,
 }
 
 #[contract]
@@ -414,12 +441,13 @@ impl Vouch {
         }
         .publish(&env);
         publish_settled_if_paid(&env, &debt);
-        // Paying in full releases the voucher's guarantee.
-        if let Some((voucher, refunded)) = refund_guarantee_if_paid(&env, &debt)? {
+        // Paying in full releases every active guarantee in full.
+        let refunded = refund_guarantees_if_paid(&env, &debt)?;
+        for (voucher, amount) in refunded.iter() {
             GuaranteeRefunded {
                 debt_id,
                 voucher,
-                amount: refunded,
+                amount,
             }
             .publish(&env);
         }
@@ -533,33 +561,60 @@ impl Vouch {
         }
         .publish(&env);
         publish_settled_if_paid(&env, &debt);
-        // Confirmed cash that pays the debt in full releases the guarantee.
-        if let Some((voucher, refunded)) = refund_guarantee_if_paid(&env, &debt)? {
+        // Confirmed cash that pays the debt in full releases every guarantee.
+        let refunded = refund_guarantees_if_paid(&env, &debt)?;
+        for (voucher, amount) in refunded.iter() {
             GuaranteeRefunded {
                 debt_id,
                 voucher,
-                amount: refunded,
+                amount,
             }
             .publish(&env);
         }
         Ok(())
     }
 
-    /// A voucher locks USDC in the contract as a guarantee for an accepted
+    /// A voucher locks USDC in the contract as backing for an accepted debt,
+    /// strictly before `due`. Up to 5 distinct vouchers can back a debt, and a
+    /// voucher that backs again increases its amount. The voucher can lose the
+    /// locked amount if the buyer does not pay: after `due` plus the grace
+    /// period the seller can claim it. Buyer and seller cannot vouch.
     /// debt. The voucher can lose the locked amount if the buyer does not pay:
     /// after `due` plus the grace period the seller can claim it.
     pub fn vouch(env: Env, debt_id: u64, voucher: Address, amount: i128) -> Result<(), Error> {
         let debt = load_debt(&env, debt_id)?;
         voucher.require_auth();
+        if voucher == debt.buyer || voucher == debt.seller {
+            return Err(Error::InvalidVoucher);
+        }
         ensure_accepted(&debt.status)?;
+        if debt.guarantee_claimed {
+            return Err(Error::Closed);
+        }
+        let now = env.ledger().timestamp();
+        if now >= debt.due {
+            return Err(Error::VouchAfterDue);
+        }
         if amount <= 0 {
             return Err(Error::InvalidAmount);
         }
-        if amount > debt.balance {
+
+        let mut list = load_guarantees(&env, debt_id);
+        let mut total: i128 = 0;
+        let mut existing: Option<u32> = None;
+        for i in 0..list.len() {
+            let g = list.get(i).ok_or(Error::NotInitialized)?;
+            total = total.checked_add(g.amount).ok_or(Error::Overflow)?;
+            if g.voucher == voucher {
+                existing = Some(i);
+            }
+        }
+        let new_total = total.checked_add(amount).ok_or(Error::Overflow)?;
+        if new_total > debt.balance {
             return Err(Error::VouchExceedsOwed);
         }
-        if env.storage().persistent().has(&DataKey::Guarantee(debt_id)) {
-            return Err(Error::AlreadyVouched);
+        if existing.is_none() && list.len() >= MAX_VOUCHERS {
+            return Err(Error::TooManyVouchers);
         }
 
         let token_addr: Address = env
@@ -573,31 +628,44 @@ impl Vouch {
             &amount,
         );
 
-        let now = env.ledger().timestamp();
-        let guarantee = Guarantee {
-            debt_id,
-            voucher: voucher.clone(),
-            amount,
-            status: GuaranteeStatus::Active,
-            locked_at: now,
-        };
-        save_guarantee(&env, &guarantee);
+        match existing {
+            Some(i) => {
+                let mut g = list.get(i).ok_or(Error::NotInitialized)?;
+                g.amount = g.amount.checked_add(amount).ok_or(Error::Overflow)?;
+                list.set(i, g);
+            }
+            None => {
+                list.push_back(Guarantee {
+                    debt_id,
+                    voucher: voucher.clone(),
+                    amount,
+                    status: GuaranteeStatus::Active,
+                    locked_at: now,
+                    loss: 0,
+                    returned: 0,
+                });
+            }
+        }
+        save_guarantees(&env, debt_id, &list);
         extend_instance(&env);
 
         Vouched {
             debt_id,
             voucher,
             amount,
+            total_locked: new_total,
         }
         .publish(&env);
         Ok(())
     }
 
-    /// Seller claims the guarantee after `due` plus the grace period while the
-    /// debt is still unpaid. Pays the seller the smaller of the guarantee and
-    /// the remaining balance; any excess returns to the voucher. A claim can
-    /// happen once and reduces the balance. Unconfirmed cash does not block a
-    /// claim; it is cleared and never counts.
+    /// Seller claims the group guarantee after `due` plus the grace period
+    /// while the debt is still unpaid. Pays the seller the smaller of total
+    /// backing and the remaining balance. Each voucher loses in proportion to
+    /// its amount and gets the rest back; integer rounding leftovers are given
+    /// out one base unit at a time so losses add up to the payout exactly.
+    /// A claim can happen once and reduces the balance. Unconfirmed cash does
+    /// not block a claim; it is cleared and never counts.
     pub fn claim(env: Env, debt_id: u64, seller: Address) -> Result<(), Error> {
         let mut debt = load_debt(&env, debt_id)?;
         require_party(&seller, &debt.seller)?;
@@ -606,13 +674,20 @@ impl Vouch {
         }
         ensure_accepted(&debt.status)?;
 
-        let mut guarantee: Guarantee = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Guarantee(debt_id))
-            .ok_or(Error::NoGuarantee)?;
-        if guarantee.status != GuaranteeStatus::Active {
-            return Err(Error::AlreadyClaimed);
+        let mut list = load_guarantees(&env, debt_id);
+        if list.is_empty() {
+            return Err(Error::NoGuarantee);
+        }
+        let mut total_backing: i128 = 0;
+        for i in 0..list.len() {
+            let g = list.get(i).ok_or(Error::NotInitialized)?;
+            if g.status != GuaranteeStatus::Active {
+                return Err(Error::AlreadyClaimed);
+            }
+            total_backing = total_backing.checked_add(g.amount).ok_or(Error::Overflow)?;
+        }
+        if total_backing <= 0 {
+            return Err(Error::NoGuarantee);
         }
 
         let now = env.ledger().timestamp();
@@ -626,12 +701,11 @@ impl Vouch {
             return Err(Error::NotClaimable);
         }
 
-        let paid_to_seller = if guarantee.amount < debt.balance {
-            guarantee.amount
+        let paid_to_seller = if total_backing < debt.balance {
+            total_backing
         } else {
             debt.balance
         };
-        let returned_to_voucher = guarantee.amount - paid_to_seller;
 
         // Unconfirmed cash is wiped: it does not reduce what the seller can
         // claim, and it will never count once the debt is claimed.
@@ -644,10 +718,55 @@ impl Vouch {
             debt.status = DebtStatus::Claimed;
             debt.settled_at = now;
         }
-        guarantee.status = GuaranteeStatus::Claimed;
+
+        // Proportional loss per voucher, rounded down first.
+        let mut losses: Vec<i128> = Vec::new(&env);
+        let mut distributed: i128 = 0;
+        for i in 0..list.len() {
+            let g = list.get(i).ok_or(Error::NotInitialized)?;
+            let share = g
+                .amount
+                .checked_mul(paid_to_seller)
+                .ok_or(Error::Overflow)?
+                .checked_div(total_backing)
+                .ok_or(Error::Overflow)?;
+            losses.push_back(share);
+            distributed = distributed.checked_add(share).ok_or(Error::Overflow)?;
+        }
+        // Hand out leftover base units one at a time (in voucher order) so the
+        // sum of losses equals the payout exactly.
+        let mut leftover = paid_to_seller
+            .checked_sub(distributed)
+            .ok_or(Error::Overflow)?;
+        let mut i: u32 = 0;
+        while leftover > 0 && i < list.len() {
+            let current = losses.get(i).ok_or(Error::NotInitialized)?;
+            losses.set(i, current + 1);
+            leftover -= 1;
+            i += 1;
+        }
+        if leftover != 0 {
+            return Err(Error::Overflow);
+        }
+
+        // voucher, locked, loss, returned
+        let mut shares: Vec<(Address, i128, i128, i128)> = Vec::new(&env);
+        for i in 0..list.len() {
+            let mut g = list.get(i).ok_or(Error::NotInitialized)?;
+            let loss = losses.get(i).ok_or(Error::NotInitialized)?;
+            if loss > g.amount {
+                return Err(Error::Overflow);
+            }
+            let returned = g.amount - loss;
+            g.status = GuaranteeStatus::Claimed;
+            g.loss = loss;
+            g.returned = returned;
+            shares.push_back((g.voucher.clone(), g.amount, loss, returned));
+            list.set(i, g);
+        }
 
         save_debt(&env, &debt);
-        save_guarantee(&env, &guarantee);
+        save_guarantees(&env, debt_id, &list);
         extend_instance(&env);
 
         let token_addr: Address = env
@@ -660,36 +779,57 @@ impl Vouch {
         if paid_to_seller > 0 {
             token.transfer(&contract, &debt.seller, &paid_to_seller);
         }
-        if returned_to_voucher > 0 {
-            token.transfer(&contract, &guarantee.voucher, &returned_to_voucher);
-        }
 
         GuaranteeClaimed {
             debt_id,
             seller,
-            voucher: guarantee.voucher,
             paid_to_seller,
-            returned_to_voucher,
+            total_backing,
             pending_cash_cleared,
             remaining_balance: debt.balance,
         }
         .publish(&env);
+
+        for i in 0..shares.len() {
+            let (voucher, locked, loss, returned) = shares.get(i).ok_or(Error::NotInitialized)?;
+            if returned > 0 {
+                token.transfer(&contract, &voucher, &returned);
+            }
+            VoucherSettled {
+                debt_id,
+                voucher,
+                locked,
+                loss,
+                returned,
+            }
+            .publish(&env);
+        }
         Ok(())
     }
 
-    /// Public view of the guarantee attached to a debt, if any.
-    pub fn get_guarantee(env: Env, debt_id: u64) -> Result<Guarantee, Error> {
-        let key = DataKey::Guarantee(debt_id);
-        let guarantee: Guarantee = env
+    /// Public view of all guarantees attached to a debt, in the order the
+    /// vouchers first backed it. Empty if nobody has vouched yet.
+    pub fn get_guarantees(env: Env, debt_id: u64) -> Result<Vec<Guarantee>, Error> {
+        let debt_key = DataKey::Debt(debt_id);
+        if !env.storage().persistent().has(&debt_key) {
+            return Err(Error::DebtNotFound);
+        }
+        env.storage()
+            .persistent()
+            .extend_ttl(&debt_key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        let key = DataKey::Guarantees(debt_id);
+        let list: Vec<Guarantee> = env
             .storage()
             .persistent()
             .get(&key)
-            .ok_or(Error::NoGuarantee)?;
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+            .unwrap_or_else(|| Vec::new(&env));
+        if env.storage().persistent().has(&key) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        }
         extend_instance(&env);
-        Ok(guarantee)
+        Ok(list)
     }
 
     /// Public view of one debt. Extends the record's TTL.
@@ -812,43 +952,68 @@ fn ensure_accepted(status: &DebtStatus) -> Result<(), Error> {
     }
 }
 
-fn save_guarantee(env: &Env, guarantee: &Guarantee) {
-    let key = DataKey::Guarantee(guarantee.debt_id);
-    env.storage().persistent().set(&key, guarantee);
+fn load_guarantees(env: &Env, debt_id: u64) -> Vec<Guarantee> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Guarantees(debt_id))
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+fn save_guarantees(env: &Env, debt_id: u64, list: &Vec<Guarantee>) {
+    let key = DataKey::Guarantees(debt_id);
+    env.storage().persistent().set(&key, list);
     env.storage()
         .persistent()
         .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
 }
 
-/// When a debt is paid in full, returns an active guarantee to the voucher in
-/// full and marks it refunded. Returns `Some((voucher, amount))` if refunded.
-fn refund_guarantee_if_paid(env: &Env, debt: &Debt) -> Result<Option<(Address, i128)>, Error> {
+/// When a debt is paid in full, returns every active guarantee to its voucher
+/// in full and marks it refunded. Returns the refunded `(voucher, amount)`
+/// pairs so the caller can emit one event per voucher.
+fn refund_guarantees_if_paid(env: &Env, debt: &Debt) -> Result<Vec<(Address, i128)>, Error> {
+    let mut refunded: Vec<(Address, i128)> = Vec::new(env);
     if !matches!(debt.status, DebtStatus::PaidOnTime | DebtStatus::PaidLate) {
-        return Ok(None);
+        return Ok(refunded);
     }
-    let key = DataKey::Guarantee(debt.id);
-    let mut guarantee: Guarantee = match env.storage().persistent().get(&key) {
-        Some(g) => g,
-        None => return Ok(None),
+    let key = DataKey::Guarantees(debt.id);
+    let mut list: Vec<Guarantee> = match env.storage().persistent().get(&key) {
+        Some(l) => l,
+        None => return Ok(refunded),
     };
-    if guarantee.status != GuaranteeStatus::Active {
-        return Ok(None);
+    if list.is_empty() {
+        return Ok(refunded);
     }
 
-    guarantee.status = GuaranteeStatus::Refunded;
-    save_guarantee(env, &guarantee);
+    let mut changed = false;
+    for i in 0..list.len() {
+        let mut g = list.get(i).ok_or(Error::NotInitialized)?;
+        if g.status != GuaranteeStatus::Active {
+            continue;
+        }
+        g.status = GuaranteeStatus::Refunded;
+        g.loss = 0;
+        g.returned = g.amount;
+        refunded.push_back((g.voucher.clone(), g.amount));
+        list.set(i, g);
+        changed = true;
+    }
+    if !changed {
+        return Ok(refunded);
+    }
+    save_guarantees(env, debt.id, &list);
 
     let token_addr: Address = env
         .storage()
         .instance()
         .get(&DataKey::Token)
         .ok_or(Error::NotInitialized)?;
-    TokenClient::new(env, &token_addr).transfer(
-        &env.current_contract_address(),
-        &guarantee.voucher,
-        &guarantee.amount,
-    );
-    Ok(Some((guarantee.voucher, guarantee.amount)))
+    let token = TokenClient::new(env, &token_addr);
+    let contract = env.current_contract_address();
+    for i in 0..refunded.len() {
+        let (voucher, amount) = refunded.get(i).ok_or(Error::NotInitialized)?;
+        token.transfer(&contract, &voucher, &amount);
+    }
+    Ok(refunded)
 }
 
 fn apply_payment(env: &Env, debt: &mut Debt, kind: PaymentKind, amount: i128) -> Result<(), Error> {
