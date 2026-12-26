@@ -1,0 +1,1056 @@
+#![cfg(test)]
+extern crate std;
+
+use super::*;
+use soroban_sdk::{
+    testutils::{
+        storage::{Instance as _, Persistent as _},
+        Address as _, AuthorizedFunction, AuthorizedInvocation, Events as _, Ledger as _, MockAuth,
+        MockAuthInvoke,
+    },
+    token::{StellarAssetClient, TokenClient},
+    Address, Env, Event as _, IntoVal, Symbol,
+};
+
+/// 1 USDC in Stellar's 7-decimal base units.
+const USDC: i128 = 10_000_000;
+const START: u64 = 1_800_000_000;
+const WEEK: u64 = 7 * 24 * 60 * 60;
+
+fn setup() -> (Env, Address, Address, Address, Address) {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(START);
+
+    let token_admin = Address::generate(&env);
+    let token_id = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
+    let contract_id = env.register(Vouch, (token_id.clone(),));
+
+    let seller = Address::generate(&env);
+    let buyer = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&buyer, &(1_000 * USDC));
+
+    (env, contract_id, token_id, seller, buyer)
+}
+
+fn client<'a>(env: &'a Env, contract_id: &Address) -> VouchClient<'a> {
+    VouchClient::new(env, contract_id)
+}
+
+// --- create_debt ------------------------------------------------------------
+
+#[test]
+fn create_debt_stores_public_record_and_history() {
+    let (env, contract_id, _, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    assert_eq!(id, 1);
+
+    let expected = DebtCreated {
+        debt_id: 1,
+        seller: seller.clone(),
+        buyer: buyer.clone(),
+        amount: 100 * USDC,
+        due,
+    };
+    assert_eq!(
+        env.events().all(),
+        std::vec![expected.to_xdr(&env, &contract_id)]
+    );
+
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.id, 1);
+    assert_eq!(debt.seller, seller);
+    assert_eq!(debt.buyer, buyer);
+    assert_eq!(debt.amount, 100 * USDC);
+    assert_eq!(debt.balance, 100 * USDC);
+    assert_eq!(debt.pending_cash, 0);
+    assert_eq!(debt.due, due);
+    assert_eq!(debt.status, DebtStatus::Pending);
+    assert_eq!(debt.created_at, START);
+    assert_eq!(debt.accepted_at, 0);
+    assert_eq!(debt.settled_at, 0);
+    assert_eq!(debt.payments.len(), 0);
+
+    // The seller's history has the debt immediately; the buyer's history
+    // stays empty until the buyer accepts.
+    let seller_history = c.get_history(&seller);
+    assert_eq!(seller_history.len(), 1);
+    assert_eq!(seller_history.get(0).unwrap().id, 1);
+    assert_eq!(c.get_history(&buyer).len(), 0);
+    let stranger = Address::generate(&env);
+    assert_eq!(c.get_history(&stranger).len(), 0);
+
+    // Ids increment. A second buyer also has no history until acceptance.
+    let buyer2 = Address::generate(&env);
+    let id2 = c.create_debt(&seller, &buyer2, &(5 * USDC), &(due + WEEK));
+    assert_eq!(id2, 2);
+    assert_eq!(c.get_history(&buyer2).len(), 0);
+    let seller_history = c.get_history(&seller);
+    assert_eq!(seller_history.len(), 2);
+    assert_eq!(seller_history.get(0).unwrap().id, 1);
+    assert_eq!(seller_history.get(1).unwrap().id, 2);
+
+    // Accepting puts the debt in that buyer's history.
+    c.accept(&id, &buyer);
+    let buyer_history = c.get_history(&buyer);
+    assert_eq!(buyer_history.len(), 1);
+    assert_eq!(buyer_history.get(0).unwrap().id, 1);
+    assert_eq!(c.get_history(&buyer2).len(), 0);
+
+    // Rejecting does not put a debt in the buyer's history.
+    c.reject(&id2, &buyer2);
+    assert_eq!(c.get_history(&buyer2).len(), 0);
+    let seller_history = c.get_history(&seller);
+    assert_eq!(seller_history.len(), 2);
+    assert_eq!(seller_history.get(1).unwrap().status, DebtStatus::Rejected);
+}
+
+#[test]
+fn buyer_history_gets_debts_only_on_accept() {
+    let (env, contract_id, _, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+
+    let rejected_id = c.create_debt(&seller, &buyer, &(10 * USDC), &due);
+    assert_eq!(c.get_history(&buyer).len(), 0);
+    c.reject(&rejected_id, &buyer);
+    assert_eq!(c.get_history(&buyer).len(), 0);
+
+    let accepted_id = c.create_debt(&seller, &buyer, &(20 * USDC), &due);
+    assert_eq!(c.get_history(&buyer).len(), 0);
+    c.accept(&accepted_id, &buyer);
+    // Accepted debt is added exactly once, even after later payments.
+    c.pay(&accepted_id, &buyer, &(5 * USDC));
+    c.pay(&accepted_id, &buyer, &(15 * USDC));
+
+    let history = c.get_history(&buyer);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.get(0).unwrap().id, accepted_id);
+    assert_eq!(history.get(0).unwrap().status, DebtStatus::PaidOnTime);
+    // The seller still sees both debts.
+    assert_eq!(c.get_history(&seller).len(), 2);
+}
+
+#[test]
+fn create_debt_rejects_bad_input() {
+    let (env, contract_id, _, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+
+    assert_eq!(
+        c.try_create_debt(&seller, &buyer, &0, &due),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        c.try_create_debt(&seller, &buyer, &-1, &due),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        c.try_create_debt(&seller, &buyer, &USDC, &START),
+        Err(Ok(Error::InvalidDue))
+    );
+    assert_eq!(
+        c.try_create_debt(&seller, &buyer, &USDC, &(START - 1)),
+        Err(Ok(Error::InvalidDue))
+    );
+    assert_eq!(
+        c.try_create_debt(&seller, &seller, &USDC, &due),
+        Err(Ok(Error::SameParty))
+    );
+
+    // Nothing was stored and the id counter did not move.
+    assert_eq!(c.try_get_debt(&1), Err(Ok(Error::DebtNotFound)));
+    assert_eq!(c.try_is_overdue(&1), Err(Ok(Error::DebtNotFound)));
+    assert_eq!(c.get_history(&seller).len(), 0);
+    assert_eq!(c.get_history(&buyer).len(), 0);
+
+    let id = c.create_debt(&seller, &buyer, &USDC, &due);
+    assert_eq!(id, 1);
+}
+
+// --- accept / reject --------------------------------------------------------
+
+#[test]
+fn accept_sets_status_and_rejects_wrong_party_or_repeat() {
+    let (env, contract_id, _, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+
+    // Seller cannot accept on the buyer's behalf.
+    assert_eq!(c.try_accept(&id, &seller), Err(Ok(Error::Unauthorized)));
+    let stranger = Address::generate(&env);
+    assert_eq!(c.try_accept(&id, &stranger), Err(Ok(Error::Unauthorized)));
+    assert_eq!(c.get_debt(&id).status, DebtStatus::Pending);
+
+    env.ledger().set_timestamp(START + 3_600);
+    c.accept(&id, &buyer);
+
+    let expected = DebtAccepted {
+        debt_id: id,
+        buyer: buyer.clone(),
+    };
+    assert_eq!(
+        env.events().all(),
+        std::vec![expected.to_xdr(&env, &contract_id)]
+    );
+
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::Accepted);
+    assert_eq!(debt.accepted_at, START + 3_600);
+
+    // No longer pending: accepting or rejecting again fails.
+    assert_eq!(c.try_accept(&id, &buyer), Err(Ok(Error::NotPending)));
+    assert_eq!(c.try_reject(&id, &buyer), Err(Ok(Error::NotPending)));
+}
+
+#[test]
+fn reject_closes_pending_debt() {
+    let (env, contract_id, _, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+
+    // Seller cannot reject on the buyer's behalf.
+    assert_eq!(c.try_reject(&id, &seller), Err(Ok(Error::Unauthorized)));
+
+    c.reject(&id, &buyer);
+    let expected = DebtRejected {
+        debt_id: id,
+        buyer: buyer.clone(),
+    };
+    assert_eq!(
+        env.events().all(),
+        std::vec![expected.to_xdr(&env, &contract_id)]
+    );
+
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::Rejected);
+    assert_eq!(debt.balance, 100 * USDC);
+
+    // Closed: no later accept, reject, pay or cash operations.
+    env.ledger().set_timestamp(due + WEEK);
+    assert_eq!(c.try_accept(&id, &buyer), Err(Ok(Error::NotPending)));
+    assert_eq!(c.try_reject(&id, &buyer), Err(Ok(Error::NotPending)));
+    assert_eq!(c.try_pay(&id, &buyer, &USDC), Err(Ok(Error::Closed)));
+    assert_eq!(
+        c.try_record_cash(&id, &buyer, &USDC),
+        Err(Ok(Error::Closed))
+    );
+    assert_eq!(c.try_confirm_cash(&id, &seller), Err(Ok(Error::Closed)));
+    assert!(!c.is_overdue(&id));
+}
+
+// --- pay --------------------------------------------------------------------
+
+#[test]
+fn pay_in_parts_moves_usdc_and_settles_on_time() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    let buyer_start = token.balance(&buyer);
+    let seller_start = token.balance(&seller);
+
+    // Pending debt cannot be paid.
+    assert_eq!(c.try_pay(&id, &buyer, &USDC), Err(Ok(Error::NotAccepted)));
+
+    c.accept(&id, &buyer);
+    env.ledger().set_timestamp(START + 86_400);
+    c.pay(&id, &buyer, &(40 * USDC));
+
+    let expected = PaymentMade {
+        debt_id: id,
+        buyer: buyer.clone(),
+        amount: 40 * USDC,
+        remaining: 60 * USDC,
+    };
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        std::vec![expected.to_xdr(&env, &contract_id)]
+    );
+    assert_eq!(token.balance(&buyer), buyer_start - 40 * USDC);
+    assert_eq!(token.balance(&seller), seller_start + 40 * USDC);
+
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.balance, 60 * USDC);
+    assert_eq!(debt.amount, 100 * USDC);
+    assert_eq!(debt.status, DebtStatus::Accepted);
+    assert_eq!(debt.settled_at, 0);
+    assert_eq!(debt.payments.len(), 1);
+    assert_eq!(
+        debt.payments.get(0).unwrap(),
+        Payment {
+            kind: PaymentKind::OnChain,
+            amount: 40 * USDC,
+            at: START + 86_400,
+        }
+    );
+
+    // Paying the rest exactly at the due time is still on time.
+    env.ledger().set_timestamp(due);
+    c.pay(&id, &buyer, &(60 * USDC));
+    let expected_events = std::vec![
+        PaymentMade {
+            debt_id: id,
+            buyer: buyer.clone(),
+            amount: 60 * USDC,
+            remaining: 0,
+        }
+        .to_xdr(&env, &contract_id),
+        DebtSettled {
+            debt_id: id,
+            status: DebtStatus::PaidOnTime,
+            settled_at: due,
+        }
+        .to_xdr(&env, &contract_id),
+    ];
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        expected_events
+    );
+
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::PaidOnTime);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.settled_at, due);
+    assert_eq!(debt.payments.len(), 2);
+    assert_eq!(token.balance(&buyer), buyer_start - 100 * USDC);
+    assert_eq!(token.balance(&seller), seller_start + 100 * USDC);
+    assert!(!c.is_overdue(&id));
+
+    // Closed afterwards.
+    assert_eq!(c.try_pay(&id, &buyer, &1), Err(Ok(Error::Closed)));
+    assert_eq!(c.try_record_cash(&id, &buyer, &1), Err(Ok(Error::Closed)));
+    assert_eq!(c.try_confirm_cash(&id, &seller), Err(Ok(Error::Closed)));
+}
+
+#[test]
+fn overdue_is_computed_and_late_payment_closes_as_paid_late() {
+    let (env, contract_id, _, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    // A pending debt is never overdue, even after its due date passes.
+    let pending_due = START + WEEK;
+    let pending_id = c.create_debt(&seller, &buyer, &(10 * USDC), &pending_due);
+
+    c.accept(&id, &buyer);
+    assert!(!c.is_overdue(&id));
+    c.pay(&id, &buyer, &(30 * USDC));
+
+    // Exactly at due is not overdue; one second later it is.
+    env.ledger().set_timestamp(due);
+    assert!(!c.is_overdue(&id));
+    env.ledger().set_timestamp(due + 1);
+    assert!(c.is_overdue(&id));
+    assert!(!c.is_overdue(&pending_id));
+
+    c.pay(&id, &buyer, &(70 * USDC));
+    let expected_events = std::vec![
+        PaymentMade {
+            debt_id: id,
+            buyer: buyer.clone(),
+            amount: 70 * USDC,
+            remaining: 0,
+        }
+        .to_xdr(&env, &contract_id),
+        DebtSettled {
+            debt_id: id,
+            status: DebtStatus::PaidLate,
+            settled_at: due + 1,
+        }
+        .to_xdr(&env, &contract_id),
+    ];
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        expected_events
+    );
+
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::PaidLate);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.settled_at, due + 1);
+    assert!(!c.is_overdue(&id));
+}
+
+#[test]
+fn pay_rejects_bad_amounts_wrong_parties_and_overpayment() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+
+    let stranger = Address::generate(&env);
+    let buyer_start = token.balance(&buyer);
+    let seller_start = token.balance(&seller);
+
+    // Only the buyer can pay, and only with the buyer's address.
+    assert_eq!(c.try_pay(&id, &seller, &USDC), Err(Ok(Error::Unauthorized)));
+    assert_eq!(
+        c.try_pay(&id, &stranger, &USDC),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    // Zero and negative amounts.
+    assert_eq!(c.try_pay(&id, &buyer, &0), Err(Ok(Error::InvalidAmount)));
+    assert_eq!(
+        c.try_pay(&id, &buyer, &-USDC),
+        Err(Ok(Error::InvalidAmount))
+    );
+
+    // One unit over the balance is rejected.
+    assert_eq!(
+        c.try_pay(&id, &buyer, &(100 * USDC + 1)),
+        Err(Ok(Error::Overpayment))
+    );
+    assert_eq!(
+        c.try_pay(&id, &buyer, &(i128::MAX)),
+        Err(Ok(Error::Overpayment))
+    );
+
+    // Nothing moved and the debt is untouched.
+    assert_eq!(token.balance(&buyer), buyer_start);
+    assert_eq!(token.balance(&seller), seller_start);
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.balance, 100 * USDC);
+    assert_eq!(debt.payments.len(), 0);
+
+    // Buyer without enough USDC: the token transfer aborts and state rolls back.
+    let big_id = c.create_debt(&seller, &buyer, &(5_000 * USDC), &due);
+    c.accept(&big_id, &buyer);
+    let result = c.try_pay(&big_id, &buyer, &(5_000 * USDC));
+    assert!(result.is_err());
+    assert_eq!(c.get_debt(&big_id).balance, 5_000 * USDC);
+    assert_eq!(c.get_debt(&big_id).payments.len(), 0);
+    assert_eq!(token.balance(&buyer), buyer_start);
+    assert_eq!(token.balance(&seller), seller_start);
+}
+
+// --- cash -------------------------------------------------------------------
+
+#[test]
+fn cash_counts_only_after_both_sides_confirm() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+
+    // Unaccepted debt cannot take cash records.
+    assert_eq!(
+        c.try_record_cash(&id, &buyer, &USDC),
+        Err(Ok(Error::NotAccepted))
+    );
+    c.accept(&id, &buyer);
+
+    // Seller cannot record cash as the buyer.
+    assert_eq!(
+        c.try_record_cash(&id, &seller, &USDC),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    env.ledger().set_timestamp(START + 100);
+    c.record_cash(&id, &buyer, &(40 * USDC));
+    let expected = CashRecorded {
+        debt_id: id,
+        buyer: buyer.clone(),
+        amount: 40 * USDC,
+        pending_cash: 40 * USDC,
+    };
+    assert_eq!(
+        env.events().all(),
+        std::vec![expected.to_xdr(&env, &contract_id)]
+    );
+
+    // Buyer's word alone does not reduce the debt or move tokens.
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.pending_cash, 40 * USDC);
+    assert_eq!(debt.balance, 100 * USDC);
+    assert_eq!(debt.status, DebtStatus::Accepted);
+    assert_eq!(debt.payments.len(), 0);
+    assert_eq!(token.balance(&buyer), 1_000 * USDC);
+    assert_eq!(token.balance(&seller), 0);
+
+    // Buyer cannot confirm their own cash; only the seller can.
+    assert_eq!(
+        c.try_confirm_cash(&id, &buyer),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    env.ledger().set_timestamp(START + 200);
+    c.confirm_cash(&id, &seller);
+    let expected = CashConfirmed {
+        debt_id: id,
+        seller: seller.clone(),
+        amount: 40 * USDC,
+        remaining: 60 * USDC,
+    };
+    assert_eq!(
+        env.events().all(),
+        std::vec![expected.to_xdr(&env, &contract_id)]
+    );
+
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.balance, 60 * USDC);
+    assert_eq!(debt.pending_cash, 0);
+    assert_eq!(debt.status, DebtStatus::Accepted);
+    assert_eq!(debt.payments.len(), 1);
+    assert_eq!(
+        debt.payments.get(0).unwrap(),
+        Payment {
+            kind: PaymentKind::Cash,
+            amount: 40 * USDC,
+            at: START + 200,
+        }
+    );
+    // Cash never touches the token balance.
+    assert_eq!(token.balance(&buyer), 1_000 * USDC);
+    assert_eq!(token.balance(&seller), 0);
+
+    // Nothing pending: confirming again fails.
+    assert_eq!(
+        c.try_confirm_cash(&id, &seller),
+        Err(Ok(Error::NoPendingCash))
+    );
+
+    // Buyer records the rest in two parts; one confirmation settles the debt.
+    c.record_cash(&id, &buyer, &(20 * USDC));
+    c.record_cash(&id, &buyer, &(40 * USDC));
+    assert_eq!(c.get_debt(&id).pending_cash, 60 * USDC);
+
+    env.ledger().set_timestamp(START + 300);
+    c.confirm_cash(&id, &seller);
+    let expected_events = std::vec![
+        CashConfirmed {
+            debt_id: id,
+            seller: seller.clone(),
+            amount: 60 * USDC,
+            remaining: 0,
+        }
+        .to_xdr(&env, &contract_id),
+        DebtSettled {
+            debt_id: id,
+            status: DebtStatus::PaidOnTime,
+            settled_at: START + 300,
+        }
+        .to_xdr(&env, &contract_id),
+    ];
+    assert_eq!(env.events().all(), expected_events);
+
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::PaidOnTime);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.pending_cash, 0);
+    assert_eq!(debt.settled_at, START + 300);
+    // Each confirmation records one Cash payment (40, then 60).
+    assert_eq!(debt.payments.len(), 2);
+    assert_eq!(debt.payments.get(0).unwrap().amount, 40 * USDC);
+    assert_eq!(debt.payments.get(1).unwrap().amount, 60 * USDC);
+    assert_eq!(debt.payments.get(1).unwrap().at, START + 300);
+}
+
+#[test]
+fn record_cash_rejects_bad_amounts_and_overpayment() {
+    let (env, contract_id, _, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+
+    assert_eq!(
+        c.try_record_cash(&id, &buyer, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        c.try_record_cash(&id, &buyer, &-USDC),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        c.try_record_cash(&id, &buyer, &(100 * USDC + 1)),
+        Err(Ok(Error::Overpayment))
+    );
+
+    // Cumulative pending cash cannot exceed the balance.
+    c.record_cash(&id, &buyer, &(80 * USDC));
+    assert_eq!(
+        c.try_record_cash(&id, &buyer, &(21 * USDC)),
+        Err(Ok(Error::Overpayment))
+    );
+    assert_eq!(c.get_debt(&id).pending_cash, 80 * USDC);
+    c.record_cash(&id, &buyer, &(20 * USDC));
+    assert_eq!(c.get_debt(&id).pending_cash, 100 * USDC);
+    assert_eq!(
+        c.try_record_cash(&id, &buyer, &1),
+        Err(Ok(Error::Overpayment))
+    );
+
+    // Confirming everything settles the debt as paid on time, and the two
+    // recorded cash amounts become one confirmed Cash payment of 100.
+    c.confirm_cash(&id, &seller);
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::PaidOnTime);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.payments.len(), 1);
+    assert_eq!(debt.payments.get(0).unwrap().amount, 100 * USDC);
+    assert_eq!(debt.payments.get(0).unwrap().kind, PaymentKind::Cash);
+
+    // Extreme values use checked arithmetic rather than wrapping.
+    let big = i128::MAX;
+    let big_id = c.create_debt(&seller, &buyer, &big, &due);
+    c.accept(&big_id, &buyer);
+    c.record_cash(&big_id, &buyer, &big);
+    assert_eq!(
+        c.try_record_cash(&big_id, &buyer, &1),
+        Err(Ok(Error::Overpayment))
+    );
+    assert_eq!(c.get_debt(&big_id).pending_cash, big);
+}
+
+#[test]
+fn onchain_payment_cannot_collide_with_pending_cash() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+
+    // Buyer says they paid 60 in cash; it is still pending.
+    c.record_cash(&id, &buyer, &(60 * USDC));
+
+    // On-chain payment cannot eat into what is reserved for pending cash.
+    assert_eq!(
+        c.try_pay(&id, &buyer, &(41 * USDC)),
+        Err(Ok(Error::Overpayment))
+    );
+    assert_eq!(token.balance(&seller), 0);
+
+    // Paying the unreserved 40 works; 60 stays reserved for the cash claim.
+    c.pay(&id, &buyer, &(40 * USDC));
+    assert_eq!(token.balance(&seller), 40 * USDC);
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.balance, 60 * USDC);
+    assert_eq!(debt.pending_cash, 60 * USDC);
+    assert_eq!(c.try_pay(&id, &buyer, &1), Err(Ok(Error::Overpayment)));
+
+    // Seller confirms the cash; the debt settles with only 40 USDC moved.
+    c.confirm_cash(&id, &seller);
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::PaidOnTime);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.pending_cash, 0);
+    assert_eq!(token.balance(&seller), 40 * USDC);
+    assert_eq!(token.balance(&buyer), 960 * USDC);
+    assert_eq!(debt.payments.len(), 2);
+    assert_eq!(debt.payments.get(0).unwrap().kind, PaymentKind::OnChain);
+    assert_eq!(debt.payments.get(1).unwrap().kind, PaymentKind::Cash);
+}
+
+#[test]
+fn cancel_cash_lets_buyer_withdraw_unconfirmed_cash() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let due = START + WEEK;
+
+    // A pending debt cannot take or cancel cash records.
+    let pending_id = c.create_debt(&seller, &buyer, &(10 * USDC), &due);
+    assert_eq!(
+        c.try_cancel_cash(&pending_id, &buyer),
+        Err(Ok(Error::NotAccepted))
+    );
+    c.accept(&pending_id, &buyer);
+    assert_eq!(
+        c.try_cancel_cash(&pending_id, &buyer),
+        Err(Ok(Error::NoPendingCash))
+    );
+
+    // Recording then cancelling returns pending cash to zero.
+    c.record_cash(&pending_id, &buyer, &(4 * USDC));
+    assert_eq!(c.get_debt(&pending_id).pending_cash, 4 * USDC);
+    // Seller cannot cancel the buyer's record (seller rejects it instead).
+    assert_eq!(
+        c.try_cancel_cash(&pending_id, &seller),
+        Err(Ok(Error::Unauthorized))
+    );
+    c.cancel_cash(&pending_id, &buyer);
+    let expected = CashCancelled {
+        debt_id: pending_id,
+        buyer: buyer.clone(),
+        amount: 4 * USDC,
+    };
+    assert_eq!(
+        env.events().all(),
+        std::vec![expected.to_xdr(&env, &contract_id)]
+    );
+
+    let debt = c.get_debt(&pending_id);
+    assert_eq!(debt.pending_cash, 0);
+    assert_eq!(debt.balance, 10 * USDC);
+    assert_eq!(debt.payments.len(), 0);
+    assert_eq!(debt.status, DebtStatus::Accepted);
+    // Cancelling moves no tokens, and the seller has nothing to confirm.
+    assert_eq!(token.balance(&buyer), 1_000 * USDC);
+    assert_eq!(token.balance(&seller), 0);
+    assert_eq!(
+        c.try_confirm_cash(&pending_id, &seller),
+        Err(Ok(Error::NoPendingCash))
+    );
+
+    // With the reservation gone, the buyer can pay the whole balance on-chain.
+    c.pay(&pending_id, &buyer, &(10 * USDC));
+    assert_eq!(token.balance(&seller), 10 * USDC);
+    assert_eq!(c.get_debt(&pending_id).status, DebtStatus::PaidOnTime);
+    // A closed debt cannot cancel cash.
+    assert_eq!(
+        c.try_cancel_cash(&pending_id, &buyer),
+        Err(Ok(Error::Closed))
+    );
+}
+
+#[test]
+fn reject_cash_lets_seller_reject_unconfirmed_cash() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let due = START + WEEK;
+
+    // A pending debt has no accepted cash to reject.
+    let pending_id = c.create_debt(&seller, &buyer, &(10 * USDC), &due);
+    assert_eq!(
+        c.try_reject_cash(&pending_id, &seller),
+        Err(Ok(Error::NotAccepted))
+    );
+    c.accept(&pending_id, &buyer);
+    assert_eq!(
+        c.try_reject_cash(&pending_id, &seller),
+        Err(Ok(Error::NoPendingCash))
+    );
+
+    c.record_cash(&pending_id, &buyer, &(6 * USDC));
+    // Buyer cannot reject the seller's side of the confirmation.
+    assert_eq!(
+        c.try_reject_cash(&pending_id, &buyer),
+        Err(Ok(Error::Unauthorized))
+    );
+    // Buyer cannot cancel and then expect a rejection to succeed.
+    c.cancel_cash(&pending_id, &buyer);
+    assert_eq!(
+        c.try_reject_cash(&pending_id, &seller),
+        Err(Ok(Error::NoPendingCash))
+    );
+
+    // Seller rejection clears pending cash, leaves balance untouched.
+    c.record_cash(&pending_id, &buyer, &(6 * USDC));
+    c.reject_cash(&pending_id, &seller);
+    let expected = CashRejected {
+        debt_id: pending_id,
+        seller: seller.clone(),
+        amount: 6 * USDC,
+    };
+    assert_eq!(
+        env.events().all(),
+        std::vec![expected.to_xdr(&env, &contract_id)]
+    );
+
+    let debt = c.get_debt(&pending_id);
+    assert_eq!(debt.pending_cash, 0);
+    assert_eq!(debt.balance, 10 * USDC);
+    assert_eq!(debt.payments.len(), 0);
+    assert_eq!(debt.status, DebtStatus::Accepted);
+    assert_eq!(token.balance(&buyer), 1_000 * USDC);
+    assert_eq!(token.balance(&seller), 0);
+    assert_eq!(
+        c.try_confirm_cash(&pending_id, &seller),
+        Err(Ok(Error::NoPendingCash))
+    );
+
+    // Freed from the reservation, the buyer pays the full balance on-chain.
+    c.pay(&pending_id, &buyer, &(10 * USDC));
+    assert_eq!(token.balance(&seller), 10 * USDC);
+    assert_eq!(c.get_debt(&pending_id).status, DebtStatus::PaidOnTime);
+    assert_eq!(
+        c.try_reject_cash(&pending_id, &seller),
+        Err(Ok(Error::Closed))
+    );
+}
+
+#[test]
+fn cash_confirmed_after_due_is_paid_late() {
+    let (env, contract_id, _, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+
+    // Recorded before due, confirmed after due: confirmation time decides.
+    env.ledger().set_timestamp(due - 10);
+    c.record_cash(&id, &buyer, &(100 * USDC));
+    env.ledger().set_timestamp(due + 60);
+    assert!(c.is_overdue(&id));
+
+    c.confirm_cash(&id, &seller);
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::PaidLate);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.settled_at, due + 60);
+    assert!(!c.is_overdue(&id));
+}
+
+// --- authorization ----------------------------------------------------------
+
+#[test]
+fn create_debt_auth_is_seller_bound_to_exact_args() {
+    let (env, contract_id, _, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    assert_eq!(id, 1);
+
+    assert_eq!(
+        env.auths(),
+        std::vec![(
+            seller.clone(),
+            AuthorizedInvocation {
+                function: AuthorizedFunction::Contract((
+                    contract_id.clone(),
+                    Symbol::new(&env, "create_debt"),
+                    (seller.clone(), buyer.clone(), 100 * USDC, due).into_val(&env),
+                )),
+                sub_invocations: std::vec![],
+            }
+        )]
+    );
+}
+
+#[test]
+fn actions_fail_without_signatures_and_state_stays_unchanged() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let due = START + WEEK;
+
+    // create_debt needs the seller's signature.
+    env.mock_auths(&[]);
+    assert!(c
+        .try_create_debt(&seller, &buyer, &(100 * USDC), &due)
+        .is_err());
+    assert_eq!(c.try_get_debt(&1), Err(Ok(Error::DebtNotFound)));
+
+    // Set up a pending debt and an accepted debt with auth mocked.
+    env.mock_all_auths();
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+
+    env.mock_auths(&[]);
+    assert!(c.try_accept(&id, &buyer).is_err());
+    assert!(c.try_reject(&id, &buyer).is_err());
+    assert_eq!(c.get_debt(&id).status, DebtStatus::Pending);
+
+    env.mock_all_auths();
+    c.accept(&id, &buyer);
+
+    env.mock_auths(&[]);
+    assert!(c.try_pay(&id, &buyer, &USDC).is_err());
+    assert!(c.try_record_cash(&id, &buyer, &USDC).is_err());
+    let pending_id = {
+        env.mock_all_auths();
+        let id2 = c.create_debt(&seller, &buyer, &(50 * USDC), &due);
+        c.accept(&id2, &buyer);
+        c.record_cash(&id2, &buyer, &(10 * USDC));
+        env.mock_auths(&[]);
+        id2
+    };
+    assert!(c.try_confirm_cash(&pending_id, &seller).is_err());
+    assert!(c.try_cancel_cash(&pending_id, &buyer).is_err());
+    assert!(c.try_reject_cash(&pending_id, &seller).is_err());
+
+    // No tokens moved and no state changed from the unsigned attempts.
+    assert_eq!(token.balance(&seller), 0);
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.balance, 100 * USDC);
+    assert_eq!(debt.pending_cash, 0);
+    assert_eq!(debt.payments.len(), 0);
+    let cash_debt = c.get_debt(&pending_id);
+    assert_eq!(cash_debt.balance, 50 * USDC);
+    assert_eq!(cash_debt.pending_cash, 10 * USDC);
+}
+
+#[test]
+fn accept_and_confirm_only_authorize_the_given_invocation() {
+    let (env, contract_id, _, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+
+    // A buyer signature for accept does not authorize reject or other args.
+    env.mock_auths(&[MockAuth {
+        address: &buyer,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "accept",
+            args: (id, buyer.clone()).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(c.try_reject(&id, &buyer).is_err());
+    c.accept(&id, &buyer);
+    assert_eq!(c.get_debt(&id).status, DebtStatus::Accepted);
+
+    // Buyer's signature for record_cash is accepted exactly once for that call.
+    env.mock_auths(&[MockAuth {
+        address: &buyer,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "record_cash",
+            args: (id, buyer.clone(), 25 * USDC).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(c.try_record_cash(&id, &buyer, &(30 * USDC)).is_err());
+    c.record_cash(&id, &buyer, &(25 * USDC));
+
+    // Seller authorizes confirm_cash on the exact debt.
+    env.mock_auths(&[MockAuth {
+        address: &seller,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "confirm_cash",
+            args: (id, seller.clone()).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    c.confirm_cash(&id, &seller);
+
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.balance, 75 * USDC);
+    assert_eq!(debt.payments.len(), 1);
+    assert_eq!(debt.payments.get(0).unwrap().kind, PaymentKind::Cash);
+}
+
+#[test]
+fn pay_authorizes_the_nested_token_transfer() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+
+    // Without buyer auth, pay fails.
+    env.mock_auths(&[]);
+    assert!(c.try_pay(&id, &buyer, &(30 * USDC)).is_err());
+    assert_eq!(token.balance(&seller), 0);
+
+    // A buyer auth for pay with the nested token transfer succeeds.
+    env.mock_auths(&[MockAuth {
+        address: &buyer,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "pay",
+            args: (id, buyer.clone(), 30 * USDC).into_val(&env),
+            sub_invokes: &[MockAuthInvoke {
+                contract: &token_id,
+                fn_name: "transfer",
+                args: (buyer.clone(), seller.clone(), 30 * USDC).into_val(&env),
+                sub_invokes: &[],
+            }],
+        },
+    }]);
+    c.pay(&id, &buyer, &(30 * USDC));
+    assert_eq!(c.get_debt(&id).balance, 70 * USDC);
+    assert_eq!(token.balance(&seller), 30 * USDC);
+
+    // Buyer auth for pay alone (no nested token transfer) is not enough.
+    env.mock_auths(&[MockAuth {
+        address: &buyer,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "pay",
+            args: (id, buyer.clone(), 20 * USDC).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(c.try_pay(&id, &buyer, &(20 * USDC)).is_err());
+    assert_eq!(c.get_debt(&id).balance, 70 * USDC);
+    assert_eq!(token.balance(&seller), 30 * USDC);
+}
+
+// --- storage lifetime -------------------------------------------------------
+
+#[test]
+fn storage_ttl_is_extended_and_entries_stay_alive() {
+    let (env, contract_id, _, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+
+    let read_ttls = || -> (u32, u32, u32) {
+        env.as_contract(&contract_id, || {
+            (
+                env.storage().persistent().get_ttl(&DataKey::Debt(id)),
+                env.storage().instance().get_ttl(),
+                env.storage()
+                    .persistent()
+                    .get_ttl(&DataKey::PartyDebts(buyer.clone())),
+            )
+        })
+    };
+
+    let (debt_ttl, instance_ttl, party_ttl) = read_ttls();
+    assert!(debt_ttl > 0);
+    assert!(instance_ttl > 0);
+    assert!(party_ttl > 0);
+
+    // Simulate ~100 days of ledgers passing with no calls: remaining TTL
+    // falls below the 30-day threshold.
+    let start_seq = env.ledger().sequence();
+    env.ledger()
+        .set_sequence_number(start_seq + 100 * DAY_IN_LEDGERS);
+    let (debt_ttl, instance_ttl, party_ttl) = read_ttls();
+    assert!(debt_ttl < TTL_THRESHOLD);
+    assert!(instance_ttl < TTL_THRESHOLD);
+    assert!(party_ttl < TTL_THRESHOLD);
+    assert!(debt_ttl > 0 && instance_ttl > 0 && party_ttl > 0);
+
+    // A read bumps the debt, party index and instance TTLs back up.
+    let history = c.get_history(&buyer);
+    assert_eq!(history.len(), 1);
+    let (debt_ttl_after, instance_ttl_after, party_ttl_after) = read_ttls();
+    assert!(debt_ttl_after >= TTL_EXTEND_TO - 5);
+    assert!(instance_ttl_after >= TTL_EXTEND_TO - 5);
+    assert!(party_ttl_after >= TTL_EXTEND_TO - 5);
+    assert!(debt_ttl_after > debt_ttl);
+    assert!(instance_ttl_after > instance_ttl);
+    assert!(party_ttl_after > party_ttl);
+
+    // The other party's index is extended by get_history too.
+    let seller_key = DataKey::PartyDebts(seller.clone());
+    env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .extend_ttl(&seller_key, TTL_THRESHOLD, TTL_EXTEND_TO);
+    });
+    let _ = c.get_history(&seller);
+    let seller_ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&seller_key)
+    });
+    assert!(seller_ttl >= TTL_EXTEND_TO - 5);
+}
+
+#[test]
+fn view_of_unknown_debt_returns_not_found() {
+    let (env, contract_id, _, _, _) = setup();
+    let c = client(&env, &contract_id);
+    assert_eq!(c.try_get_debt(&42), Err(Ok(Error::DebtNotFound)));
+    assert_eq!(c.try_is_overdue(&42), Err(Ok(Error::DebtNotFound)));
+}

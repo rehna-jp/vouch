@@ -1,0 +1,68 @@
+{
+  "skills": {
+    "stellar-agentic-payments": {
+      "commit": "d6062d6b9c151625dbe1d8adfca863cf76939b64",
+      "computedHash": "56bd4a37c3cbe22bad87255c469e7627ee1aa13cd6ba05b52b8f566d03ac4021",
+      "skillPath": "skills/stellar-agentic-payments/SKILL.md",
+      "source": "stellar/stellar-dev-skill",
+      "sourceType": "github"
+    },
+    "stellar-assets": {
+      "commit": "d6062d6b9c151625dbe1d8adfca863cf76939b64",
+      "computedHash": "ed8bad8f1136b9f2c94c2cfc2787ea22afa5c674af6dd929778772bc99c7487a",
+      "skillPath": "skills/stellar-assets/SKILL.md",
+      "source": "stellar/stellar-dev-skill",
+      "sourceType": "github"
+    },
+    "stellar-cross-chain": {
+      "commit": "d6062d6b9c151625dbe1d8adfca863cf76939b64",
+      "computedHash": "5e452c800726101a89677f96308946949d57df86aea5a625c1883ad3b8196f28",
+      "skillPath": "skills/stellar-cross-chain/SKILL.md",
+      "source": "stellar/stellar-dev-skill",
+      "sourceType": "github"
+    },
+    "stellar-dapp": {
+      "commit": "d6062d6b9c151625dbe1d8adfca863cf76939b64",
+      "computedHash": "147e3e5ae18adf28d396063a3a83abb4fff180ef4e6d5888417b0dcad38a8472",
+      "skillPath": "skills/stellar-dapp/SKILL.md",
+      "source": "stellar/stellar-dev-skill",
+      "sourceType": "github"
+    },
+    "stellar-data": {
+      "commit": "d6062d6b9c151625dbe1d8adfca863cf76939b64",
+      "computedHash": "58a014dd34aa135fad63ac5bedff25b8fd734b26089903e28d0b127fe16eac25",
+      "skillPath": "skills/stellar-data/SKILL.md",
+      "source": "stellar/stellar-dev-skill",
+      "sourceType": "github"
+    },
+    "stellar-post-quantum": {
+      "commit": "d6062d6b9c151625dbe1d8adfca863cf76939b64",
+      "computedHash": "b5fb67555a0e8c71cb9d426ce5c11bbc72873687aa09299f93a7cd4ee9a16fa6",
+      "skillPath": "skills/stellar-post-quantum/SKILL.md",
+      "source": "stellar/stellar-dev-skill",
+      "sourceType": "github"
+    },
+    "stellar-smart-contracts": {
+      "commit": "d6062d6b9c151625dbe1d8adfca863cf76939b64",
+      "computedHash": "8e5509d3af3d4ed5e98329becd603bd15f2946f2ecca3bf792308d473f40ae7e",
+      "skillPath": "skills/stellar-smart-contracts/SKILL.md",
+      "source": "stellar/stellar-dev-skill",
+      "sourceType": "github"
+    },
+    "stellar-standards": {
+      "commit": "d6062d6b9c151625dbe1d8adfca863cf76939b64",
+      "computedHash": "962963d2e44a45c10541b6100b529baacaedcbd80549ae5720d5431f07a20266",
+      "skillPath": "skills/stellar-standards/SKILL.md",
+      "source": "stellar/stellar-dev-skill",
+      "sourceType": "github"
+    },
+    "stellar-zk-proofs": {
+      "commit": "d6062d6b9c151625dbe1d8adfca863cf76939b64",
+      "computedHash": "0d6a4eb52936dfdb672c0d77b3a8493f7cdb71201803f1e5ba139df8cb85ded6",
+      "skillPath": "skills/stellar-zk-proofs/SKILL.md",
+      "source": "stellar/stellar-dev-skill",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

@@ -1,0 +1,14 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Node / app / server (later layers)
+node_modules/
+dist/
+.next/
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
