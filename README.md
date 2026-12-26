@@ -8,7 +8,8 @@ A shared "pay later" book on Stellar: a seller records a debt, the buyer confirm
 - **Layer 2 (group guarantee, up to 5 vouchers): built, unit-tested (34 tests pass), and deployed to testnet** from commit `fdcded4`. The live group-guarantee contract has `vouch`, `claim` and `get_guarantees` with proportional loss and exact rounding, and was exercised in a real 3-voucher create → accept → vouch ×3 → partial payments → claim run (details below). Buyer/seller/late vouch rejections and sixth-voucher rejection are covered by the unit tests; the live run focused on the happy path and rounding.
 - **Layer 3 (AI entry with Groq): not started.**
 - **Layer 4 (cross-chain top-up): not started.**
-- **Web app and server: not started.** There is no UI yet (no progress bar/backing list, WhatsApp reminder, shareable history page, or voucher loss warning screen); those follow when the app is built. The contract enforces the rules today.
+- **Web frontend: initial mobile-first, branded read-only preview built in `web/`** (Vite + React + TypeScript). It reads debt #1 and its group guarantee live from the deployed Layer 2 contract over Soroban RPC and renders the backing progress, voucher list and claim results. It follows the brand tokens in `AGENTS.md` (primary `#0F5C46`, accent `#F2A93B`, background `#F4F8F6`, cards `#FFFFFF`), uses Space Grotesk headings and uses `vouch-mark.svg` as logo and favicon. **Wallet connection and write actions are not wired up yet**, so the page is explicitly labelled read-only.
+- **Server and remaining app features: not started.** No off-chain text/item storage, shareable history link, WhatsApp reminder, AI entry UI or cross-chain top-up UI yet.
 - Names and item details are intentionally off-chain; nothing in this repo stores them yet.
 
 ## Testnet deployment (Layer 2 group guarantee build)
@@ -158,11 +159,27 @@ Full payment and claim rules:
 - **Events:** `debt_created`, `debt_accepted`, `debt_rejected`, `payment_made`, `cash_recorded`, `cash_cancelled`, `cash_rejected`, `cash_confirmed`, `debt_settled`, `vouched`, `guarantee_refunded`, `guarantee_claimed`, `voucher_settled`.
 - **Known limitation:** `get_history` loops over the debts of a single address. That is fine for a demo, but a very long history could eventually exceed per-transaction footprint limits. Pagination or per-party summary storage can be added later if needed.
 
+## Run the frontend (read-only preview)
+
+The branded mobile-first web app lives in `web/`. It needs Node 22.12+ and reads the live Layer 2 testnet deployment described above.
+
+```bash
+cd web
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # type-check + production build into web/dist
+```
+
+Brand guidelines live in `AGENTS.md` and are implemented as CSS custom properties at the top of `web/src/styles.css`: primary `#0F5C46`, accent `#F2A93B`, background `#F4F8F6`, cards `#FFFFFF`. Headings use self-hosted Space Grotesk (`@fontsource-variable/space-grotesk`). `vouch-mark.svg` is used as the header/footer logo and as the favicon (`web/public/vouch-mark.svg`, byte-identical to the root file).
+
+Current frontend scope is deliberately honest: it fetches `get_debt(1)` and `get_guarantees(1)` from `CD3FXWZR4H66QTIDWRZUJ646BV27HOAI3YZPIHDQCY7GEJCS2L6W4L3O` and shows live state, loading and error states. Wallet connection (Stellar Wallets Kit), creating/accepting/paying/vouching, AI entry, cross-chain top-up and the shareable history page are not implemented in the UI yet.
+
 ## Run tests and build
 
 ```bash
 cargo test
 stellar contract build
+cd web && npm run build
 ```
 
 Last verified locally: 34 unit tests pass; WASM builds to 27,710 bytes (`target/wasm32v1-none/release/vouch.wasm`), SHA-256 `959283af34a55c671960ceb2bd30531e03b5bb2ea7dd508d7a64cd26d5a16d2f`. Layer 2 tests cover one and five vouchers, sixth-voucher rejection, a voucher topping up, buyer/seller rejection, vouching at/after `due`, proportional loss with base-unit rounding leftovers (three and five vouchers), partial payment before a claim, pending cash ignored and cleared, partial claim leaving the debt open, full refunds on on-chain and confirmed-cash settlement, double claim, claim timing and authorization, guarantee TTL, and a custom grace period. Layer 1 tests confirm `cancel_cash`, seller cash rejection (`reject_cash`), and buyer history only on acceptance.

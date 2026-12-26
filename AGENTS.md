@@ -20,6 +20,14 @@ Check: https://developers.stellar.org/docs/networks/software-versions
 Rust contract, TypeScript web app (mobile first), Stellar Wallets Kit, small server for off-chain text and the AI call.
 USDC testnet contract: `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` (7 decimals). Verify it in the docs. Accounts need a USDC trustline.
 
+## Brand and frontend UI
+- **Colors:** primary `#0F5C46`, accent `#F2A93B`, background `#F4F8F6`, cards `#FFFFFF`. Define them once as CSS custom properties in the frontend (`web/src/styles.css`) and use those tokens everywhere.
+- **Typography:** use **Space Grotesk** for headings (and the wordmark), matching the logo. The frontend self-hosts it with `@fontsource-variable/space-grotesk`; body copy uses a readable system sans.
+- **Logo and favicon:** use `vouch-mark.svg` as the logo and as the favicon (`<link rel="icon" type="image/svg+xml" href="/vouch-mark.svg">`). The web app copy is `web/public/vouch-mark.svg`; keep it identical to the repo-root `vouch-mark.svg`.
+- **Mobile first:** write single-column base styles, then add columns/grids with `min-width` media queries. Keep touch targets at least 44–48px, body text at least 16px, and avoid horizontal overflow at 320px wide.
+- **Readable contrast:** body text `#10241D` on cards `#FFFFFF` (16.25:1) or background `#F4F8F6` (15.17:1); muted text `#4B625B` stays above 6:1 on both. Primary `#0F5C46` on white is 7.96:1 and white on primary is 7.96:1. Accent `#F2A93B` is for fills, highlights and warnings: put dark ink `#10241D` on top (8.14:1); never use accent as small text on white/background or white text on accent.
+- **Honesty:** label read-only previews and unwired actions plainly in the UI. Never show mocked balances or state as live; the frontend reads the real testnet contract and reports failures instead of falling back to fake data.
+
 ## Layer 1: debt flow
 Functions: `create_debt(seller, buyer, amount, due)`, `accept`, `reject`, `pay(amount)`, `record_cash(amount)`, `confirm_cash`, `get_debt`, `get_history(address)`.
 - Each action requires the right party's authorization. `pay` moves USDC from buyer to seller.
