@@ -15,7 +15,10 @@ use soroban_sdk::{
 /// 1 USDC in Stellar's 7-decimal base units.
 const USDC: i128 = 10_000_000;
 const START: u64 = 1_800_000_000;
-const WEEK: u64 = 7 * 24 * 60 * 60;
+const DAY: u64 = 24 * 60 * 60;
+const WEEK: u64 = 7 * DAY;
+/// Grace period after `due` before a guarantee can be claimed.
+const GRACE: u64 = 3 * DAY;
 
 fn setup() -> (Env, Address, Address, Address, Address) {
     let env = Env::default();
@@ -26,7 +29,7 @@ fn setup() -> (Env, Address, Address, Address, Address) {
     let token_id = env
         .register_stellar_asset_contract_v2(token_admin)
         .address();
-    let contract_id = env.register(Vouch, (token_id.clone(),));
+    let contract_id = env.register(Vouch, (token_id.clone(), GRACE));
 
     let seller = Address::generate(&env);
     let buyer = Address::generate(&env);
@@ -37,6 +40,13 @@ fn setup() -> (Env, Address, Address, Address, Address) {
 
 fn client<'a>(env: &'a Env, contract_id: &Address) -> VouchClient<'a> {
     VouchClient::new(env, contract_id)
+}
+
+/// A funded voucher address (500 USDC) and its token balance.
+fn funded_voucher(env: &Env, token_id: &Address) -> Address {
+    let voucher = Address::generate(env);
+    StellarAssetClient::new(env, token_id).mint(&voucher, &(500 * USDC));
+    voucher
 }
 
 // --- create_debt ------------------------------------------------------------
@@ -984,6 +994,659 @@ fn pay_authorizes_the_nested_token_transfer() {
     assert_eq!(token.balance(&seller), 30 * USDC);
 }
 
+// --- Layer 2: vouch / claim -------------------------------------------------
+
+#[test]
+fn vouch_locks_usdc_and_validates() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let voucher = funded_voucher(&env, &token_id);
+    let other_voucher = funded_voucher(&env, &token_id);
+    let due = START + WEEK;
+
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    // Pending debt cannot be vouched.
+    assert_eq!(
+        c.try_vouch(&id, &voucher, &(40 * USDC)),
+        Err(Ok(Error::NotAccepted))
+    );
+    assert_eq!(c.try_get_guarantee(&id), Err(Ok(Error::NoGuarantee)));
+    c.accept(&id, &buyer);
+
+    // Bad amounts, unknown debt and over-owing are rejected.
+    assert_eq!(
+        c.try_vouch(&id, &voucher, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        c.try_vouch(&id, &voucher, &-1),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        c.try_vouch(&id, &voucher, &(101 * USDC)),
+        Err(Ok(Error::VouchExceedsOwed))
+    );
+    assert_eq!(
+        c.try_vouch(&999, &voucher, &USDC),
+        Err(Ok(Error::DebtNotFound))
+    );
+    assert_eq!(token.balance(&voucher), 500 * USDC);
+    assert_eq!(token.balance(&contract_id), 0);
+
+    // Locking USDC moves it from the voucher to the contract.
+    c.vouch(&id, &voucher, &(60 * USDC));
+    let expected = Vouched {
+        debt_id: id,
+        voucher: voucher.clone(),
+        amount: 60 * USDC,
+    };
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        std::vec![expected.to_xdr(&env, &contract_id)]
+    );
+
+    let guarantee = c.get_guarantee(&id);
+    assert_eq!(guarantee.debt_id, id);
+    assert_eq!(guarantee.voucher, voucher);
+    assert_eq!(guarantee.amount, 60 * USDC);
+    assert_eq!(guarantee.status, GuaranteeStatus::Active);
+    assert_eq!(guarantee.locked_at, START);
+    assert_eq!(token.balance(&voucher), 440 * USDC);
+    assert_eq!(token.balance(&contract_id), 60 * USDC);
+
+    // One guarantee per debt.
+    assert_eq!(
+        c.try_vouch(&id, &other_voucher, &(10 * USDC)),
+        Err(Ok(Error::AlreadyVouched))
+    );
+    assert_eq!(
+        c.try_vouch(&id, &voucher, &(10 * USDC)),
+        Err(Ok(Error::AlreadyVouched))
+    );
+    assert_eq!(token.balance(&other_voucher), 500 * USDC);
+
+    // Paying the debt in full returns the guarantee in full to the voucher.
+    c.pay(&id, &buyer, &(100 * USDC));
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        std::vec![
+            PaymentMade {
+                debt_id: id,
+                buyer: buyer.clone(),
+                amount: 100 * USDC,
+                remaining: 0,
+            }
+            .to_xdr(&env, &contract_id),
+            DebtSettled {
+                debt_id: id,
+                status: DebtStatus::PaidOnTime,
+                settled_at: START,
+            }
+            .to_xdr(&env, &contract_id),
+            GuaranteeRefunded {
+                debt_id: id,
+                voucher: voucher.clone(),
+                amount: 60 * USDC,
+            }
+            .to_xdr(&env, &contract_id),
+        ]
+    );
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::PaidOnTime);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.guarantee_claimed, false);
+    assert_eq!(debt.guarantee_claimed_amount, 0);
+    assert_eq!(c.get_guarantee(&id).status, GuaranteeStatus::Refunded);
+    assert_eq!(token.balance(&voucher), 500 * USDC);
+    assert_eq!(token.balance(&contract_id), 0);
+    assert_eq!(token.balance(&seller), 100 * USDC);
+    assert_eq!(token.balance(&buyer), 900 * USDC);
+
+    // A paid debt is closed: no more vouching or claiming.
+    assert_eq!(
+        c.try_vouch(&id, &other_voucher, &USDC),
+        Err(Ok(Error::Closed))
+    );
+    assert_eq!(c.try_claim(&id, &seller), Err(Ok(Error::Closed)));
+}
+
+#[test]
+fn confirmed_cash_and_partial_payments_refund_guarantee_only_when_paid_in_full() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let voucher = funded_voucher(&env, &token_id);
+    let due = START + WEEK;
+
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+    c.vouch(&id, &voucher, &(40 * USDC));
+    assert_eq!(token.balance(&voucher), 460 * USDC);
+    assert_eq!(token.balance(&contract_id), 40 * USDC);
+
+    // Partial on-chain payment does not release the guarantee.
+    c.pay(&id, &buyer, &(30 * USDC));
+    assert_eq!(c.get_debt(&id).balance, 70 * USDC);
+    assert_eq!(c.get_guarantee(&id).status, GuaranteeStatus::Active);
+    assert_eq!(token.balance(&voucher), 460 * USDC);
+    assert_eq!(token.balance(&contract_id), 40 * USDC);
+
+    // Partial confirmed cash does not release the guarantee either.
+    c.record_cash(&id, &buyer, &(20 * USDC));
+    c.confirm_cash(&id, &seller);
+    let events = env.events().all().filter_by_contract(&contract_id);
+    assert_eq!(events.events().len(), 1);
+    assert_eq!(
+        events.events()[0],
+        CashConfirmed {
+            debt_id: id,
+            seller: seller.clone(),
+            amount: 20 * USDC,
+            remaining: 50 * USDC,
+        }
+        .to_xdr(&env, &contract_id)
+    );
+    assert_eq!(c.get_debt(&id).balance, 50 * USDC);
+    assert_eq!(c.get_guarantee(&id).status, GuaranteeStatus::Active);
+    assert_eq!(token.balance(&voucher), 460 * USDC);
+    assert_eq!(token.balance(&contract_id), 40 * USDC);
+
+    // Confirmed cash that settles the debt releases the guarantee in full.
+    c.record_cash(&id, &buyer, &(50 * USDC));
+    c.confirm_cash(&id, &seller);
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        std::vec![
+            CashConfirmed {
+                debt_id: id,
+                seller: seller.clone(),
+                amount: 50 * USDC,
+                remaining: 0,
+            }
+            .to_xdr(&env, &contract_id),
+            DebtSettled {
+                debt_id: id,
+                status: DebtStatus::PaidOnTime,
+                settled_at: START,
+            }
+            .to_xdr(&env, &contract_id),
+            GuaranteeRefunded {
+                debt_id: id,
+                voucher: voucher.clone(),
+                amount: 40 * USDC,
+            }
+            .to_xdr(&env, &contract_id),
+        ]
+    );
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.status, DebtStatus::PaidOnTime);
+    assert_eq!(debt.payments.len(), 3);
+    assert_eq!(c.get_guarantee(&id).status, GuaranteeStatus::Refunded);
+    assert_eq!(token.balance(&voucher), 500 * USDC);
+    assert_eq!(token.balance(&contract_id), 0);
+    // Only the on-chain part moved tokens; cash was settled outside the contract.
+    assert_eq!(token.balance(&seller), 30 * USDC);
+    assert_eq!(token.balance(&buyer), 970 * USDC);
+}
+
+#[test]
+fn claim_requires_grace_period_and_right_party() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let voucher = funded_voucher(&env, &token_id);
+    let due = START + WEEK;
+    let claimable_at = due + GRACE;
+
+    // A pending debt cannot be claimed.
+    let pending_id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    assert_eq!(
+        c.try_claim(&pending_id, &seller),
+        Err(Ok(Error::NotAccepted))
+    );
+
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+    // An accepted debt without a guarantee cannot be claimed.
+    assert_eq!(c.try_claim(&id, &seller), Err(Ok(Error::NoGuarantee)));
+
+    c.vouch(&id, &voucher, &(100 * USDC));
+    assert_eq!(token.balance(&voucher), 400 * USDC);
+    assert_eq!(token.balance(&contract_id), 100 * USDC);
+
+    // Only the seller can claim.
+    assert_eq!(c.try_claim(&id, &buyer), Err(Ok(Error::Unauthorized)));
+    let stranger = Address::generate(&env);
+    assert_eq!(c.try_claim(&id, &stranger), Err(Ok(Error::Unauthorized)));
+
+    // At due and at due + grace it is still too early.
+    env.ledger().set_timestamp(due);
+    assert_eq!(c.try_claim(&id, &seller), Err(Ok(Error::NotClaimable)));
+    env.ledger().set_timestamp(claimable_at);
+    assert_eq!(c.try_claim(&id, &seller), Err(Ok(Error::NotClaimable)));
+
+    // Nothing moved before the claim window.
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::Accepted);
+    assert_eq!(debt.balance, 100 * USDC);
+    assert_eq!(debt.guarantee_claimed, false);
+    assert_eq!(c.get_guarantee(&id).status, GuaranteeStatus::Active);
+    assert_eq!(token.balance(&seller), 0);
+    assert_eq!(token.balance(&voucher), 400 * USDC);
+    assert_eq!(token.balance(&contract_id), 100 * USDC);
+
+    // One second past due + grace a claim works, but it needs the seller's auth.
+    let now = claimable_at + 1;
+    env.ledger().set_timestamp(now);
+    env.mock_auths(&[]);
+    assert!(c.try_claim(&id, &seller).is_err());
+    assert_eq!(token.balance(&seller), 0);
+    assert_eq!(c.get_debt(&id).balance, 100 * USDC);
+
+    env.mock_all_auths();
+    c.claim(&id, &seller);
+    assert_eq!(token.balance(&seller), 100 * USDC);
+    assert_eq!(token.balance(&voucher), 400 * USDC);
+    assert_eq!(token.balance(&contract_id), 0);
+
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::Claimed);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.pending_cash, 0);
+    assert_eq!(debt.settled_at, now);
+    assert_eq!(debt.guarantee_claimed, true);
+    assert_eq!(debt.guarantee_claimed_amount, 100 * USDC);
+    assert_eq!(debt.payments.len(), 0);
+    assert!(!c.is_overdue(&id));
+    assert_eq!(c.get_guarantee(&id).status, GuaranteeStatus::Claimed);
+}
+
+#[test]
+fn claim_ignores_pending_cash_that_covers_the_whole_balance() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let voucher = funded_voucher(&env, &token_id);
+    let due = START + WEEK;
+
+    let id = c.create_debt(&seller, &buyer, &(50 * USDC), &due);
+    c.accept(&id, &buyer);
+    c.vouch(&id, &voucher, &(50 * USDC));
+    // The buyer records cash for the whole balance before the due date, but
+    // the seller never confirms it.
+    c.record_cash(&id, &buyer, &(50 * USDC));
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.pending_cash, 50 * USDC);
+    assert_eq!(debt.balance, 50 * USDC);
+
+    let now = due + GRACE + 1;
+    env.ledger().set_timestamp(now);
+    c.claim(&id, &seller);
+
+    let expected = GuaranteeClaimed {
+        debt_id: id,
+        seller: seller.clone(),
+        voucher: voucher.clone(),
+        paid_to_seller: 50 * USDC,
+        returned_to_voucher: 0,
+        pending_cash_cleared: 50 * USDC,
+        remaining_balance: 0,
+    };
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        std::vec![expected.to_xdr(&env, &contract_id)]
+    );
+
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::Claimed);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.pending_cash, 0);
+    assert_eq!(debt.settled_at, now);
+    assert_eq!(debt.guarantee_claimed, true);
+    assert_eq!(debt.guarantee_claimed_amount, 50 * USDC);
+    // Unconfirmed cash was wiped, not recorded as a payment.
+    assert_eq!(debt.payments.len(), 0);
+    assert_eq!(c.get_guarantee(&id).status, GuaranteeStatus::Claimed);
+    assert_eq!(token.balance(&seller), 50 * USDC);
+    assert_eq!(token.balance(&voucher), 450 * USDC);
+    assert_eq!(token.balance(&contract_id), 0);
+
+    // The cleared cash can never be confirmed or cancelled afterwards.
+    assert_eq!(c.try_confirm_cash(&id, &seller), Err(Ok(Error::Closed)));
+    assert_eq!(c.try_cancel_cash(&id, &buyer), Err(Ok(Error::Closed)));
+    assert_eq!(c.try_reject_cash(&id, &seller), Err(Ok(Error::Closed)));
+    assert_eq!(c.try_claim(&id, &seller), Err(Ok(Error::AlreadyClaimed)));
+}
+
+#[test]
+fn claim_uses_partial_payment_balance_and_clears_pending_cash() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let voucher = funded_voucher(&env, &token_id);
+    let due = START + WEEK;
+
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+    c.vouch(&id, &voucher, &(80 * USDC));
+    // Buyer pays 30 on-chain, then records 20 cash the seller never confirms.
+    c.pay(&id, &buyer, &(30 * USDC));
+    c.record_cash(&id, &buyer, &(20 * USDC));
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.balance, 70 * USDC);
+    assert_eq!(debt.pending_cash, 20 * USDC);
+    assert_eq!(token.balance(&voucher), 420 * USDC);
+    assert_eq!(token.balance(&contract_id), 80 * USDC);
+
+    let now = due + GRACE + 1;
+    env.ledger().set_timestamp(now);
+    c.claim(&id, &seller);
+    let expected = GuaranteeClaimed {
+        debt_id: id,
+        seller: seller.clone(),
+        voucher: voucher.clone(),
+        paid_to_seller: 70 * USDC,
+        returned_to_voucher: 10 * USDC,
+        pending_cash_cleared: 20 * USDC,
+        remaining_balance: 0,
+    };
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        std::vec![expected.to_xdr(&env, &contract_id)]
+    );
+
+    // Payout is the smaller of guarantee (80) and balance (70): 70 to the
+    // seller, 10 back to the voucher. Pending cash does not reduce the payout.
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::Claimed);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.pending_cash, 0);
+    assert_eq!(debt.settled_at, now);
+    assert_eq!(debt.guarantee_claimed, true);
+    assert_eq!(debt.guarantee_claimed_amount, 70 * USDC);
+    assert_eq!(debt.payments.len(), 1);
+    assert_eq!(debt.payments.get(0).unwrap().kind, PaymentKind::OnChain);
+    assert_eq!(debt.payments.get(0).unwrap().amount, 30 * USDC);
+    assert_eq!(debt.payments.get(0).unwrap().at, START);
+    assert!(!c.is_overdue(&id));
+
+    let guarantee = c.get_guarantee(&id);
+    assert_eq!(guarantee.status, GuaranteeStatus::Claimed);
+    assert_eq!(guarantee.amount, 80 * USDC);
+    assert_eq!(token.balance(&seller), 100 * USDC);
+    assert_eq!(token.balance(&voucher), 430 * USDC);
+    assert_eq!(token.balance(&contract_id), 0);
+    assert_eq!(token.balance(&buyer), 970 * USDC);
+
+    // History shows the claim, not a buyer payment.
+    let history = c.get_history(&buyer);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.get(0).unwrap().status, DebtStatus::Claimed);
+    assert_eq!(history.get(0).unwrap().guarantee_claimed, true);
+
+    // A claim happens once, and the debt is closed to every party action.
+    assert_eq!(c.try_claim(&id, &seller), Err(Ok(Error::AlreadyClaimed)));
+    assert_eq!(c.try_confirm_cash(&id, &seller), Err(Ok(Error::Closed)));
+    assert_eq!(c.try_cancel_cash(&id, &buyer), Err(Ok(Error::Closed)));
+    assert_eq!(c.try_pay(&id, &buyer, &USDC), Err(Ok(Error::Closed)));
+    assert_eq!(
+        c.try_record_cash(&id, &buyer, &USDC),
+        Err(Ok(Error::Closed))
+    );
+    let other_voucher = funded_voucher(&env, &token_id);
+    assert_eq!(
+        c.try_vouch(&id, &other_voucher, &USDC),
+        Err(Ok(Error::Closed))
+    );
+}
+
+#[test]
+fn claim_short_of_balance_leaves_debt_open_and_paid_late_later() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let voucher = funded_voucher(&env, &token_id);
+    let due = START + WEEK;
+
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+    c.vouch(&id, &voucher, &(40 * USDC));
+    c.record_cash(&id, &buyer, &(20 * USDC));
+
+    let now = due + GRACE + 1;
+    env.ledger().set_timestamp(now);
+    c.claim(&id, &seller);
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        std::vec![GuaranteeClaimed {
+            debt_id: id,
+            seller: seller.clone(),
+            voucher: voucher.clone(),
+            paid_to_seller: 40 * USDC,
+            returned_to_voucher: 0,
+            pending_cash_cleared: 20 * USDC,
+            remaining_balance: 60 * USDC,
+        }
+        .to_xdr(&env, &contract_id)]
+    );
+
+    // Guarantee (40) is smaller than the balance (100).
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::Accepted);
+    assert_eq!(debt.balance, 60 * USDC);
+    assert_eq!(debt.pending_cash, 0);
+    assert_eq!(debt.settled_at, 0);
+    assert_eq!(debt.guarantee_claimed, true);
+    assert_eq!(debt.guarantee_claimed_amount, 40 * USDC);
+    assert_eq!(debt.payments.len(), 0);
+    assert!(c.is_overdue(&id));
+    assert_eq!(c.get_guarantee(&id).status, GuaranteeStatus::Claimed);
+    assert_eq!(token.balance(&seller), 40 * USDC);
+    assert_eq!(token.balance(&voucher), 460 * USDC);
+    assert_eq!(token.balance(&contract_id), 0);
+
+    // A second claim is rejected; the wiped cash cannot be confirmed.
+    assert_eq!(c.try_claim(&id, &seller), Err(Ok(Error::AlreadyClaimed)));
+    assert_eq!(
+        c.try_confirm_cash(&id, &seller),
+        Err(Ok(Error::NoPendingCash))
+    );
+
+    // The buyer can still pay the rest, but late and with no refund.
+    c.pay(&id, &buyer, &(20 * USDC));
+    let events = env.events().all().filter_by_contract(&contract_id);
+    assert_eq!(events.events().len(), 1);
+    assert_eq!(
+        events.events()[0],
+        PaymentMade {
+            debt_id: id,
+            buyer: buyer.clone(),
+            amount: 20 * USDC,
+            remaining: 40 * USDC,
+        }
+        .to_xdr(&env, &contract_id)
+    );
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::Accepted);
+    assert_eq!(debt.balance, 40 * USDC);
+    assert_eq!(debt.guarantee_claimed, true);
+    assert_eq!(token.balance(&seller), 60 * USDC);
+    assert_eq!(token.balance(&voucher), 460 * USDC);
+
+    c.pay(&id, &buyer, &(40 * USDC));
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        std::vec![
+            PaymentMade {
+                debt_id: id,
+                buyer: buyer.clone(),
+                amount: 40 * USDC,
+                remaining: 0,
+            }
+            .to_xdr(&env, &contract_id),
+            DebtSettled {
+                debt_id: id,
+                status: DebtStatus::PaidLate,
+                settled_at: now,
+            }
+            .to_xdr(&env, &contract_id),
+        ]
+    );
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.status, DebtStatus::PaidLate);
+    assert_eq!(debt.balance, 0);
+    assert_eq!(debt.settled_at, now);
+    assert_eq!(debt.guarantee_claimed, true);
+    assert_eq!(debt.guarantee_claimed_amount, 40 * USDC);
+    assert_eq!(debt.payments.len(), 2);
+    assert_eq!(token.balance(&seller), 100 * USDC);
+    assert_eq!(token.balance(&voucher), 460 * USDC);
+    assert_eq!(token.balance(&buyer), 940 * USDC);
+    // The guarantee was already consumed, so paying late does not refund it.
+    assert_eq!(c.get_guarantee(&id).status, GuaranteeStatus::Claimed);
+    assert_eq!(c.try_claim(&id, &seller), Err(Ok(Error::AlreadyClaimed)));
+    assert_eq!(c.try_confirm_cash(&id, &seller), Err(Ok(Error::Closed)));
+}
+
+#[test]
+fn vouch_authorizes_nested_transfer_and_claim_authorizes_seller() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let token = TokenClient::new(&env, &token_id);
+    let voucher = funded_voucher(&env, &token_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+
+    // Without the voucher's signature, vouch fails.
+    env.mock_auths(&[]);
+    assert!(c.try_vouch(&id, &voucher, &(60 * USDC)).is_err());
+    assert_eq!(token.balance(&voucher), 500 * USDC);
+    assert_eq!(token.balance(&contract_id), 0);
+
+    // The voucher auth for vouch alone (no nested transfer) is not enough.
+    env.mock_auths(&[MockAuth {
+        address: &voucher,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "vouch",
+            args: (id, voucher.clone(), 60 * USDC).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(c.try_vouch(&id, &voucher, &(60 * USDC)).is_err());
+    assert_eq!(token.balance(&voucher), 500 * USDC);
+
+    // Voucher auth for vouch with the nested token transfer succeeds.
+    env.mock_auths(&[MockAuth {
+        address: &voucher,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "vouch",
+            args: (id, voucher.clone(), 60 * USDC).into_val(&env),
+            sub_invokes: &[MockAuthInvoke {
+                contract: &token_id,
+                fn_name: "transfer",
+                args: (voucher.clone(), contract_id.clone(), 60 * USDC).into_val(&env),
+                sub_invokes: &[],
+            }],
+        },
+    }]);
+    c.vouch(&id, &voucher, &(60 * USDC));
+    assert_eq!(c.get_guarantee(&id).amount, 60 * USDC);
+    assert_eq!(token.balance(&voucher), 440 * USDC);
+    assert_eq!(token.balance(&contract_id), 60 * USDC);
+
+    // After due + grace, the seller's auth for claim alone is enough: the
+    // contract's own token transfers need no extra signature.
+    env.ledger().set_timestamp(due + GRACE + 1);
+    env.mock_auths(&[]);
+    assert!(c.try_claim(&id, &seller).is_err());
+    assert_eq!(token.balance(&seller), 0);
+
+    env.mock_auths(&[MockAuth {
+        address: &seller,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "claim",
+            args: (id, seller.clone()).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    c.claim(&id, &seller);
+    assert_eq!(token.balance(&seller), 60 * USDC);
+    assert_eq!(token.balance(&voucher), 440 * USDC);
+    assert_eq!(token.balance(&contract_id), 0);
+    let debt = c.get_debt(&id);
+    assert_eq!(debt.balance, 40 * USDC);
+    assert_eq!(debt.status, DebtStatus::Accepted);
+}
+
+#[test]
+fn guarantee_ttl_is_extended_and_entry_stays_alive() {
+    let (env, contract_id, token_id, seller, buyer) = setup();
+    let c = client(&env, &contract_id);
+    let due = START + WEEK;
+    let id = c.create_debt(&seller, &buyer, &(100 * USDC), &due);
+    c.accept(&id, &buyer);
+    let voucher = funded_voucher(&env, &token_id);
+    c.vouch(&id, &voucher, &(40 * USDC));
+
+    let guarantee_ttl = || -> u32 {
+        env.as_contract(&contract_id, || {
+            env.storage().persistent().get_ttl(&DataKey::Guarantee(id))
+        })
+    };
+    let initial = guarantee_ttl();
+    assert!(initial > 0);
+
+    // ~100 days pass with no calls.
+    let start_seq = env.ledger().sequence();
+    env.ledger()
+        .set_sequence_number(start_seq + 100 * DAY_IN_LEDGERS);
+    let aged = guarantee_ttl();
+    assert!(aged < TTL_THRESHOLD);
+    assert!(aged > 0);
+
+    // Reading the guarantee bumps its TTL back up.
+    c.get_guarantee(&id);
+    let bumped = guarantee_ttl();
+    assert!(bumped >= TTL_EXTEND_TO - 5);
+    assert!(bumped > aged);
+}
+
+#[test]
+fn constructor_uses_given_grace_period() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(START);
+    let token_admin = Address::generate(&env);
+    let token_id = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
+    // Grace period of zero: claimable right after `due`, not at `due`.
+    let contract_id = env.register(Vouch, (token_id.clone(), 0u64));
+    let c = VouchClient::new(&env, &contract_id);
+
+    let seller = Address::generate(&env);
+    let buyer = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&buyer, &(100 * USDC));
+    let voucher = funded_voucher(&env, &token_id);
+    let due = START + DAY;
+    let id = c.create_debt(&seller, &buyer, &(50 * USDC), &due);
+    c.accept(&id, &buyer);
+    c.vouch(&id, &voucher, &(50 * USDC));
+
+    env.ledger().set_timestamp(due);
+    assert_eq!(c.try_claim(&id, &seller), Err(Ok(Error::NotClaimable)));
+    env.ledger().set_timestamp(due + 1);
+    c.claim(&id, &seller);
+    assert_eq!(c.get_debt(&id).status, DebtStatus::Claimed);
+    assert_eq!(c.get_guarantee(&id).status, GuaranteeStatus::Claimed);
+}
+
 // --- storage lifetime -------------------------------------------------------
 
 #[test]
@@ -1053,4 +1716,5 @@ fn view_of_unknown_debt_returns_not_found() {
     let c = client(&env, &contract_id);
     assert_eq!(c.try_get_debt(&42), Err(Ok(Error::DebtNotFound)));
     assert_eq!(c.try_is_overdue(&42), Err(Ok(Error::DebtNotFound)));
+    assert_eq!(c.try_get_guarantee(&42), Err(Ok(Error::NoGuarantee)));
 }
