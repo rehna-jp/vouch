@@ -4,12 +4,34 @@ A shared "pay later" book on Stellar: a seller records a debt, the buyer confirm
 
 ## Status (honest)
 
-- **Layer 1 (debt flow): built and unit-tested.** Contract at `contracts/vouch`. Not yet deployed to testnet, so there is **no contract ID or transaction hash yet**.
+- **Layer 1 (debt flow): built, unit-tested, and deployed to testnet** with a live create → accept → pay run (details below). The deployed build is the Layer 1 commit `bd936c5`.
 - **Layer 2 (guarantee / vouch): not started.**
 - **Layer 3 (AI entry with Groq): not started.**
 - **Layer 4 (cross-chain top-up): not started.**
 - **Web app and server: not started.**
 - Names and item details are intentionally off-chain; nothing in this repo stores them yet.
+
+## Testnet deployment (Layer 1 build)
+
+- **Contract ID:** `CDS7GSNOWUOYGW3MBN4N3DMNKL6I7VZ6XO7O3WMC2ZAYLPRSEO7JVJKT`
+- **Network:** testnet (`Test SDF Network ; September 2015`)
+- **WASM hash:** `eb8c2946a7454119404fbf8df0b760a6fe8bb132b714cbf00e639f7e07aa7189`
+- **Constructor token:** USDC SAC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`
+- **Public test accounts (keys are not in the repo):**
+  - seller / deployer: `GAYSE3S5Q3C5V5Q5QSXG3R4OA5F7NG2HYSS66KXI2P5TH6S3ZCCH6DFJ`
+  - buyer: `GBAFVYMBYH5HKJA3EMVLC7JKXSNMSTKASTB6DDASQXOFMCO54KITAX2A`
+
+| Step | Transaction hash (testnet) | Ledger | Result |
+| --- | --- | --- | --- |
+| Upload WASM | `af83fbf63d1a4add13a1c734d23da43b0c3d02bcc1d2ca494cb3ec3f773d4a06` | 6453720 | SUCCESS |
+| Deploy contract (with USDC constructor arg) | `0ed9d05f9afbe80e03e8d54b6ca6518305e6e413052a395d4eb1590a13734ca7` | 6453721 | SUCCESS |
+| `create_debt` (seller): debt #1, 2 USDC, due `1798897071` | `6bdd51cbc35ecfa3e2cb0a1b72064e971f9c237c7fee480a9242700ae130e7b1` | 6453723 | SUCCESS |
+| `accept` (buyer): debt #1 | `7e119d0200e8bdd5d6d1c23712eba1711155fa00eeb156bad862117d309fe343` | 6453725 | SUCCESS |
+| `pay` (buyer): 2 USDC in full | `ab509a84b723bd12991789e2ced75951f4f3c86527514bcafa3fec4857fec66e` | 6453727 | SUCCESS |
+
+After the run, `get_debt(1)` returned `status: PaidOnTime`, `balance: 0`, one `OnChain` payment of `20000000` base units (2 USDC), and the buyer/seller USDC balances were 98 and 2 respectively. Raw transactions are viewable at `https://stellar.expert/explorer/testnet/tx/<hash>`.
+
+This deployment is the Layer 1 build only. Layer 2 changes the constructor, so Layer 2 will need its own deployment and fresh transaction hashes.
 
 ## Toolchain
 
