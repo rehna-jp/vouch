@@ -6,10 +6,10 @@ A shared "pay later" book on Stellar: a seller records a debt, the buyer confirm
 
 - **Layer 1 (debt flow): built, unit-tested, and deployed to testnet.** Live create → accept → pay run recorded below on the original Layer 1 deployment from commit `bd936c5`; the full Layer 1 flow (accept, reject, partial payments, record/confirm/cancel/reject cash) was also exercised on the current deployment through the web action layer (debts #2–#4 below).
 - **Layer 2 (group guarantee, up to 5 vouchers): built, unit-tested (34 Rust tests pass), and deployed to testnet** from commit `fdcded4`. The live group-guarantee contract has `vouch`, `claim` and `get_guarantees` with proportional loss and exact rounding. Live runs on the current deployment cover three real vouchers vouch → partial payments → cash paths → claim with unconfirmed cash pending → late final payment (debt #3), and two vouchers refunded in full after payment (debt #4). Buyer/seller/late-vouch rejections, sixth-voucher rejection, five-voucher rounding and double claim are covered by unit tests and (except the 5-voucher/rounding cases) by live expected-failure checks.
-- **Layer 3 (AI entry with Groq): not started.** No Groq call, no `GROQ_API_KEY` usage, no AI form.
+- **Layer 3 (AI entry with Groq): built server-side and wired into the create form; a live Groq call is not yet verified here (no `GROQ_API_KEY` in this environment).** `server/` is a small stateless Node/TypeScript API (`POST /api/parse-debt`, `GET /api/health`) that calls Groq with the strict structured-outputs model `openai/gpt-oss-20b`, validates and normalizes `{buyer, amount, currency, item, due}` server-side, asks for missing fields, and never signs or moves money. The `#/create` page shows an AI card, asks the server through Vite's `/api` proxy, prefills the editable form, and creates nothing until the seller confirms and signs in their wallet. `GROQ_API_KEY` is read only from `server/.env` (gitignored; `server/.env.example` committed). 21 server tests pass with an injected Groq fetch, plus headless-Chrome checks of the real 503 unconfigured state and a temporary mock of success/missing/non-USDC states. Set `GROQ_API_KEY` in `server/.env` to repeat the flow against the live Groq API.
 - **Layer 4 (cross-chain top-up with Circle CCTP): not started.** No CCTP chains configured, no forwarder call, no top-up UI.
-- **Web app (`web/`): built and wired to the live testnet contract** (Vite + React 19 + TypeScript, mobile-first, branded per `AGENTS.md`). It connects Stellar Wallets Kit (`3.0.0-beta.2`, testnet), reads live contract state over Soroban RPC and Horizon account balances, and exposes real transactions: record debt, accept/reject, pay USDC, record/cancel/reject/confirm cash, vouch with a required loss-risk checkbox, claim after grace. Includes a shareable debt link, a public shareable history page per wallet, a clearly labelled demo mode (120-second due window), and transaction links to stellar.expert. 19 web unit tests pass and `npm run build` passes.
-- **Server and remaining app features: not started.** No off-chain names/item details store, no WhatsApp reminder button, no AI entry UI, no cross-chain top-up UI. Names and item details are intentionally off-chain and are not collected anywhere yet.
+- **Web app (`web/`): built and wired to the live testnet contract** (Vite + React 19 + TypeScript, mobile-first, branded per `AGENTS.md`). It connects Stellar Wallets Kit (`3.0.0-beta.2`, testnet), reads live contract state over Soroban RPC and Horizon account balances, and exposes real transactions: record debt, accept/reject, pay USDC, record/cancel/reject/confirm cash, vouch with a required loss-risk checkbox, claim after grace. Includes a shareable debt link, a public shareable history page per wallet, a clearly labelled demo mode (120-second due window), transaction links to stellar.expert, and an AI entry card (Layer 3) that fills an editable draft. 27 web unit tests pass and `npm run build` passes.
+- **Server and remaining app features (honest):** the local AI server exists in `server/`; there is still no off-chain names/item-details store (the optional item field in the create form is labelled form-only and is not saved anywhere), no WhatsApp reminder button, and no cross-chain top-up UI (Layer 4). Names and item details stay off-chain by design.
 - **Signing note (honest):** the 26 live testnet transactions listed below were submitted by `npm run flow:live`, which calls the same `web/src/lib/actions.ts` action layer the UI buttons use, signed with local Stellar CLI test keys (`basicNodeSigner`). Browser signing through the Stellar Wallets Kit picker was verified up to opening the branded picker and restoring a connected session in headless Chrome (with Horizon balances and role-gated UI checked for seller, buyer, voucher and guest); no browser-extension-signed transaction is recorded here yet.
 
 ## Testnet deployment (Layer 2 group guarantee build)
@@ -159,30 +159,60 @@ Full payment and claim rules:
 - **Events:** `debt_created`, `debt_accepted`, `debt_rejected`, `payment_made`, `cash_recorded`, `cash_cancelled`, `cash_rejected`, `cash_confirmed`, `debt_settled`, `vouched`, `guarantee_refunded`, `guarantee_claimed`, `voucher_settled`.
 - **Known limitation:** `get_history` loops over the debts of a single address. That is fine for a demo, but a very long history could eventually exceed per-transaction footprint limits. Pagination or per-party summary storage can be added later if needed.
 
+## Layer 3: AI entry (Groq)
+
+The AI helper is a small stateless server in `server/` (Node 22.12+, TypeScript, `node:http`). It holds no wallet keys and cannot sign or move funds.
+
+- `POST /api/parse-debt` accepts `{ "message": "...", "timeZone": "Europe/Berlin" }` (message 1–2000 characters, request body ≤ 8 KiB) and returns `{ draft: { buyer, amount, currency, item, due }, missing, question, notes, model }`.
+- It calls Groq at `https://api.groq.com/openai/v1/chat/completions` using `GROQ_API_KEY` from `server/.env` only. The default model is `openai/gpt-oss-20b` (overridable with `GROQ_MODEL`) with strict structured outputs: `response_format.json_schema.strict = true`, all five fields required, nullable union types `["string", "null"]`, and `additionalProperties: false`, following https://console.groq.com/docs/structured-outputs. The single user message supplies the server's current UTC time plus the user's timezone/local time so relative dates such as "tomorrow at 6pm" resolve in the user's timezone, and treats the typed message as untrusted data.
+- The server validates the model output before returning it: `buyer` must be a checksum-valid Stellar G address (otherwise dropped with a note), `amount` must be a positive decimal with at most 7 decimals and is canonicalized, `currency` is normalized to an uppercase code (`$`/`€`/`£` map to USD/EUR/GBP), `item` is whitespace-collapsed and limited to 200 characters, and `due` must be an ISO date-time with an explicit timezone offset in the future (normalized to UTC; past or ambiguous dates are dropped with a note). Any missing or dropped field appears in `missing`, and `question` asks the seller for it in plain language.
+- On the web app, `#/create` shows the AI card after the wallet connects. It displays the assistant's question, warnings from server validation, and the parsed draft, then copies the values into the editable form fields: buyer address, amount, currency, item, and due date/time (converted to local time). The currency field is editable but must be `USDC` before recording because the testnet contract only accepts USDC; the optional item field is explicitly labelled off-chain and form-only. AI never fills the transaction or signs: the seller must review/edit the fields, click **Record debt on testnet**, and sign in their own wallet.
+- Honest failure states: without `GROQ_API_KEY` the endpoint returns HTTP 503 with a clear message and the UI shows it while the manual form still works. Upstream errors (bad key, rate limit, missing model, timeout, malformed output) map to plain messages without exposing the key or raw upstream text. The key is never sent to the browser; the message is not logged or stored by the server.
+- Verification status: 21 server unit/HTTP tests pass (request schema/prompt, normalization, missing-field questions, invalid-value dropping, upstream error mapping, body/method validation, honest 503 without a key) using an injected fetch for Groq. Headless-Chrome smoke tests covered the real server's 503 state and a temporary local mock for success, missing-field, and EUR-blocked paths at 320px and 390px with no horizontal overflow or console errors. **No live Groq request was made because `GROQ_API_KEY` was not set in this environment.** Add the key to `server/.env` and repeat the message flow to verify the live model.
+
 ## Run the web app (demo)
 
 The mobile-first web app lives in `web/` and needs Node 22.12+. It reads the live Layer 2 testnet deployment above.
 
+### One command for the demo
+
 ```bash
-cd web
-npm install          # once
-npm run demo         # starts the app on http://127.0.0.1:5173 and opens your browser
+cd server && npm install && cd ..    # once
+cd web && npm install && cd ..       # once
+cp server/.env.example server/.env   # optional: add GROQ_API_KEY for AI entry (never commit server/.env)
+npm run demo                         # starts the local server on 127.0.0.1:8787 and app on 127.0.0.1:5173, opens browser
 ```
 
-Other commands:
+`npm run demo` runs `scripts/demo.mjs`, which starts the AI server (`server/`) and `web`'s Vite demo server together and stops both on Ctrl-C. Without `GROQ_API_KEY`, the manual create form works and the AI card reports honestly that AI entry is not configured. The Vite dev and preview servers proxy `/api` to `http://127.0.0.1:8787` (override with `VOUCH_SERVER_URL` in `web/.env.local` if you change the server port).
+
+Individual commands:
 
 ```bash
-npm run dev          # dev server without opening a browser
-npm test             # 19 web unit tests (parsing, errors, permissions, routes, wallet gates)
+cd server && npm run dev   # AI server with watch (default http://127.0.0.1:8787)
+cd server && npm start     # AI server once
+cd web && npm run dev      # web app without opening a browser
+```
+
+From `web/`:
+
+```bash
+npm test             # 27 web unit tests (AI client, parsing, errors, permissions, routes, wallet gates)
 npm run build        # type-check + production build into web/dist
-npm run preview      # serve web/dist locally
+npm run preview      # serve web/dist locally (also proxies /api to 127.0.0.1:8787)
 npm run flow:live    # real testnet walkthrough with local Stellar CLI keys (see below)
+```
+
+From `server/`:
+
+```bash
+npm test             # 21 server tests (mocked Groq fetch; no network)
+npm run typecheck    # TypeScript check
 ```
 
 Routes (hash routing, works from any static host):
 
 - `#/` — home: live debt #1 read from the contract, how it works, risk warning, six-step "one judge, six wallets" guide.
-- `#/create` — seller records a debt (wallet required), then gets a shareable debt link, facts and the real transaction hash.
+- `#/create` — seller records a debt (wallet required): an AI entry card asks Groq through the local server to fill an editable draft or asks for missing fields, then the seller reviews/signs and gets a shareable debt link, facts and the real transaction hash. The AI never signs or moves money.
 - `#/debt/:id` — live debt page: status, parties, paid-by-buyer total, group-guarantee progress and voucher list, timing/settlement card, and the action cards for the connected role.
 - `#/history` — look up any Stellar testnet address; `#/history/:address` is the public shareable repayment history page (no wallet needed).
 
@@ -191,6 +221,7 @@ What is wired on testnet:
 - **Wallet:** Stellar Wallets Kit `3.0.0-beta.2` with `defaultModules()` on testnet. The wallet bar reads XLM and USDC balances from Horizon testnet, reports unfunded/missing-trustline states, can add the USDC trustline (classic `changeTrust`, needs XLM for the fee), and links to Friendbot and Circle's faucet.
 - **Role-gated actions:** buttons appear only for the wallet that can sign them. Buyer: accept/reject (pending), pay USDC, record cash, cancel unconfirmed cash. Seller: confirm or reject unconfirmed cash, claim the guarantee after due + grace. Friends (not buyer or seller): vouch with USDC after ticking an explicit "I can lose the USDC I lock" checkbox, with the loss warning shown before locking. Every successful action shows its transaction hash linked to stellar.expert; the page re-reads contract state and wallet balances afterwards.
 - **Honest state and errors:** all numbers come from Soroban RPC or Horizon; read failures show an error with Retry, never a mocked fallback. Wallet and contract errors are mapped to plain messages (e.g. wrong wallet `#8`, overpay `#9`, buyer/seller vouch `#13`, claim too early `#15`, already claimed `#16`). Simulation-only failures never prompt the wallet.
+- **AI entry (Layer 3, Groq via local server):** described in the Layer 3 section above. The form also has editable Currency (USDC-only guard before submit) and optional off-chain Item fields; item notes are not persisted. The server stays stateless and keeps `GROQ_API_KEY` server-side.
 - **Demo mode:** the record form has a labelled "Demo mode — short due time (120s)" checkbox that sets `due = submit time + 120 seconds`. Debt pages tag short due windows (≤600s) as "Demo timing". Grace period is the deployed 30 seconds.
 - **Guarantee claim stays separate:** a claim is shown as a guarantee payout, never as a buyer payment, on the debt page and in history counts ("Guarantee claims"), and late-payment wording distinguishes a debt settled after a claim from one where vouchers were refunded.
 - **Ledger lag:** countdowns subtract 3 seconds for testnet ledger close time. `scripts/live-flow.ts` waits `due + grace + 4s` and retries contract code `#15` for up to 30 seconds because testnet ledger time trailed wall-clock time in the live run.
@@ -198,8 +229,9 @@ What is wired on testnet:
 
 Honest limits of the web app:
 
-- Names and item details are not collected; the off-chain text server is not built.
-- No AI entry (Layer 3), no cross-chain top-up button or CCTP config (Layer 4), no WhatsApp reminder button.
+- Names and item details stay off-chain and no off-chain store is built yet: the optional item field in the create form is form-only and clearly labelled as not saved. Cross-chain top-up (Layer 4) and the WhatsApp reminder button are not built.
+- AI entry (Layer 3) is wired to the local server, but a live Groq call has not been recorded here because `GROQ_API_KEY` was absent from this environment; server tests inject a mock fetch, and the UI was smoke-tested against the real unconfigured 503 response and a temporary local mock. Live Groq model behavior (and real structured-output latency/quota) still needs a run with a real key.
+- The AI draft is not trusted: the server validates/normalizes fields and drops invalid ones with notes, and the seller must review the editable form before anything is signed or recorded. AI entry is not available without the local server.
 - Browser signing through the Stellar Wallets Kit picker was verified to open the branded modal and restore the connected session; the real transactions below were signed through the same action layer using local Stellar CLI test keys (`npm run flow:live`), not a browser extension in an automated test.
 - The "Connect wallet / disconnect" happy path with a real extension (e.g. Varial on testnet) needs a manual check by a judge with the extension installed.
 
@@ -273,7 +305,9 @@ Addresses for the demo (public keys; secret keys are local CLI keys and never co
 ```bash
 cargo test
 stellar contract build
+cd server && npm test && npm run typecheck
 cd web && npm test && npm run build
+# or from the repo root: npm test
 ```
 
-Last verified locally: 34 Rust unit tests and 19 web unit tests pass; WASM builds to 27,710 bytes (`target/wasm32v1-none/release/vouch.wasm`), SHA-256 `959283af34a55c671960ceb2bd30531e03b5bb2ea7dd508d7a64cd26d5a16d2f`; web production build succeeds; the 26 live testnet transactions above are `SUCCESS`. Layer 2 Rust tests cover one and five vouchers, sixth-voucher rejection, a voucher topping up, buyer/seller rejection, vouching at/after `due`, proportional loss with base-unit rounding leftovers (three and five vouchers), partial payment before a claim, pending cash ignored and cleared, partial claim leaving the debt open, full refunds on on-chain and confirmed-cash settlement, double claim, claim timing and authorization, guarantee TTL, and a custom grace period. Layer 1 tests confirm `cancel_cash`, seller cash rejection (`reject_cash`), and buyer history only on acceptance. Web tests cover USDC parsing, formatting, contract error parsing, buyer-paid totals excluding claims, debt validation, wallet gates, role/time permissions, routes, and duration formatting.
+Last verified locally: 34 Rust unit tests, 21 server tests, and 27 web unit tests pass; WASM builds to 27,710 bytes (`target/wasm32v1-none/release/vouch.wasm`), SHA-256 `959283af34a55c671960ceb2bd30531e03b5bb2ea7dd508d7a64cd26d5a16d2f`; server TypeScript check and web production build succeed; the 26 live testnet transactions above are `SUCCESS`. Layer 2 Rust tests cover one and five vouchers, sixth-voucher rejection, a voucher topping up, buyer/seller rejection, vouching at/after `due`, proportional loss with base-unit rounding leftovers (three and five vouchers), partial payment before a claim, pending cash ignored and cleared, partial claim leaving the debt open, full refunds on on-chain and confirmed-cash settlement, double claim, claim timing and authorization, guarantee TTL, and a custom grace period. Layer 1 tests confirm `cancel_cash`, seller cash rejection (`reject_cash`), and buyer history only on acceptance. Server tests cover the Groq request/schema/prompt, amount/currency/due normalization, semantic validation drops, missing-field questions, upstream error mapping, HTTP request validation, and honest 503 without a key, with a mocked Groq fetch (not a live Groq call). Web tests cover the AI client contract, USDC parsing, formatting, contract error parsing, buyer-paid totals excluding claims, debt validation, wallet gates, role/time permissions, routes, and duration formatting.

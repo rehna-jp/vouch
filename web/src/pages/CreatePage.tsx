@@ -7,6 +7,16 @@ import { useNowSeconds } from "../hooks/useNowSeconds";
 import { useWallet } from "../hooks/WalletProvider";
 import { createDebt, validateCreateDebt } from "../lib/actions";
 import {
+  AiError,
+  DRAFT_FIELD_LABELS,
+  DRAFT_FIELDS,
+  MAX_AI_MESSAGE_LENGTH,
+  dueIsoToLocalInput,
+  isUsdcCurrency,
+  parseDebtMessage,
+  type ParseDebtResponse,
+} from "../lib/ai";
+import {
   NETWORK,
   formatDateTime,
   formatDuration,
@@ -46,6 +56,7 @@ interface CreatedDebt {
   amount: bigint;
   due: bigint;
   demo: boolean;
+  item: string | null;
 }
 
 export function CreatePage() {
@@ -56,10 +67,10 @@ export function CreatePage() {
         <h1 className="page-title">Record a debt for a buyer.</h1>
         <p className="page-lede">
           You are the seller. The buyer, amount and due date go on-chain. Names
-          and item details stay off-chain, and the off-chain server is not
-          built yet, so they are not collected here. Nothing moves until you
-          sign in your wallet, and the buyer must accept before the debt counts
-          on their public history.
+          and item details stay off-chain; the off-chain store is not built
+          yet, so an item note stays in this form and is not saved. Nothing
+          moves until you sign in your wallet, and the buyer must accept before
+          the debt counts on their public history.
         </p>
       </div>
       <CreateBody />
@@ -112,10 +123,16 @@ function CreateFlow() {
 
   const [buyer, setBuyer] = useState("");
   const [amountInput, setAmountInput] = useState("");
+  const [currency, setCurrency] = useState("USDC");
+  const [item, setItem] = useState("");
   const [dueInput, setDueInput] = useState(defaultDueValue);
   const [demo, setDemo] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<CreatedDebt | null>(null);
+  const [aiMessage, setAiMessage] = useState("");
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<ParseDebtResponse | null>(null);
 
   const busy = action.pending;
 
@@ -128,15 +145,50 @@ function CreateFlow() {
     accountError,
   };
   const gate = walletGate(snapshot);
-  const canSubmit = gate === null && !busy;
+  const fieldsBusy = busy || aiBusy;
+  const canSubmit = gate === null && !fieldsBusy;
 
   const amountPreview = parseUsdcInput(amountInput);
   const demoDuePreview = now + NETWORK.demoDueSeconds;
 
+  const handleParse = async () => {
+    if (aiBusy || busy) return;
+    setAiError(null);
+    setAiBusy(true);
+    try {
+      const result = await parseDebtMessage(aiMessage);
+      setAiResult(result);
+      const draft = result.draft;
+      setBuyer(draft.buyer ?? "");
+      setAmountInput(draft.amount ?? "");
+      setCurrency(draft.currency ?? "");
+      setItem(draft.item ?? "");
+      setDueInput(draft.due ? (dueIsoToLocalInput(draft.due) ?? "") : "");
+      setDemo(false);
+      setError(null);
+    } catch (parseError) {
+      setAiResult(null);
+      setAiError(
+        parseError instanceof AiError
+          ? parseError.message
+          : "AI entry failed. You can still fill in the form manually.",
+      );
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy || !address) return;
+    if (busy || aiBusy || !address) return;
     setError(null);
+
+    if (!isUsdcCurrency(currency)) {
+      setError(
+        "Vouch records USDC on testnet only. Change the currency to USDC (or correct the amount) before recording.",
+      );
+      return;
+    }
 
     const buyerValue = buyer.trim();
     const amount = parseUsdcInput(amountInput);
@@ -205,6 +257,7 @@ function CreateFlow() {
         amount,
         due,
         demo: demoUsed,
+        item: item.trim() ? item.trim() : null,
       });
     }
   };
@@ -219,9 +272,14 @@ function CreateFlow() {
           setCreated(null);
           setBuyer("");
           setAmountInput("");
+          setCurrency("USDC");
+          setItem("");
           setDueInput(defaultDueValue());
           setDemo(false);
           setError(null);
+          setAiMessage("");
+          setAiError(null);
+          setAiResult(null);
           action.reset();
         }}
       />
@@ -229,7 +287,20 @@ function CreateFlow() {
   }
 
   return (
-    <form className="card action-card form-card" onSubmit={handleSubmit} noValidate>
+    <div className="form-stack create-flow">
+      <AiEntryCard
+        message={aiMessage}
+        onMessageChange={(value) => {
+          setAiMessage(value);
+          if (aiError) setAiError(null);
+        }}
+        busy={aiBusy}
+        formBusy={busy}
+        result={aiResult}
+        error={aiError}
+        onParse={() => void handleParse()}
+      />
+      <form className="card action-card form-card" onSubmit={handleSubmit} noValidate>
       <p className="card-kicker">New debt</p>
       <h2>Debt details</h2>
 
@@ -260,7 +331,7 @@ function CreateFlow() {
               setBuyer(event.target.value);
               if (error) setError(null);
             }}
-            disabled={busy}
+            disabled={fieldsBusy}
             aria-describedby="create-buyer-hint"
           />
           <p id="create-buyer-hint" className="field-hint">
@@ -285,13 +356,62 @@ function CreateFlow() {
               setAmountInput(event.target.value);
               if (error) setError(null);
             }}
-            disabled={busy}
+            disabled={fieldsBusy}
           />
           <p className="field-hint">
             Up to 7 decimals.
             {amountPreview !== null
               ? ` Records ${formatUsdExact(amountPreview)} USDC.`
               : ""}
+          </p>
+        </div>
+
+        <div className="field">
+          <label className="field-label" htmlFor="create-currency">
+            Currency
+          </label>
+          <input
+            id="create-currency"
+            className="input"
+            type="text"
+            autoComplete="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+            placeholder="USDC"
+            value={currency}
+            onChange={(event) => {
+              setCurrency(event.target.value);
+              if (error) setError(null);
+            }}
+            disabled={fieldsBusy}
+            aria-describedby="create-currency-hint"
+          />
+          <p id="create-currency-hint" className="field-hint">
+            Vouch records USDC on testnet only. An AI draft copies the currency
+            from your message; change it to USDC before recording.
+          </p>
+        </div>
+
+        <div className="field">
+          <label className="field-label" htmlFor="create-item">
+            Item or description (optional, off-chain)
+          </label>
+          <input
+            id="create-item"
+            className="input"
+            type="text"
+            autoComplete="off"
+            maxLength={200}
+            placeholder="e.g. Lunch, design work, rent"
+            value={item}
+            onChange={(event) => setItem(event.target.value)}
+            disabled={fieldsBusy}
+            aria-describedby="create-item-hint"
+          />
+          <p id="create-item-hint" className="field-hint">
+            Names and item details stay off-chain. No off-chain store is built
+            yet, so this text is not saved on-chain or by the server; it only
+            stays in this form and the confirmation below.
           </p>
         </div>
 
@@ -303,7 +423,7 @@ function CreateFlow() {
               setDemo(event.target.checked);
               if (error) setError(null);
             }}
-            disabled={busy}
+            disabled={fieldsBusy}
           />
           <span className="check-copy">
             <strong>
@@ -331,7 +451,7 @@ function CreateFlow() {
               setDueInput(event.target.value);
               if (error) setError(null);
             }}
-            disabled={demo || busy}
+            disabled={demo || fieldsBusy}
             aria-describedby="create-due-hint"
           />
           <p id="create-due-hint" className="field-hint">
@@ -380,7 +500,122 @@ function CreateFlow() {
           <p className="gate-note">{gate}</p>
         )}
       </div>
-    </form>
+      </form>
+    </div>
+  );
+}
+
+function AiEntryCard({
+  message,
+  onMessageChange,
+  busy,
+  formBusy,
+  result,
+  error,
+  onParse,
+}: {
+  message: string;
+  onMessageChange: (value: string) => void;
+  busy: boolean;
+  formBusy: boolean;
+  result: ParseDebtResponse | null;
+  error: string | null;
+  onParse: () => void;
+}) {
+  return (
+    <section className="card action-card ai-card" aria-labelledby="ai-entry-title">
+      <p className="card-kicker">Layer 3 · AI entry (Groq)</p>
+      <h2 id="ai-entry-title">Describe the debt in your own words</h2>
+      <p>
+        Type the buyer address, amount, currency, item and due date/time. The
+        local server asks Groq to turn it into a draft and fills the editable
+        form below. AI only fills the form: it never signs or moves money, and
+        nothing is recorded on-chain until you review the fields and sign with
+        your wallet.
+      </p>
+
+      <div className="form-stack ai-form-stack">
+        <div className="field">
+          <label className="field-label" htmlFor="ai-message">
+            Your message
+          </label>
+          <textarea
+            id="ai-message"
+            className="input ai-textarea"
+            rows={4}
+            maxLength={MAX_AI_MESSAGE_LENGTH}
+            placeholder="e.g. Sam owes me 25 USDC for lunch, due tomorrow at 6pm. Buyer address: G…"
+            value={message}
+            onChange={(event) => onMessageChange(event.target.value)}
+            disabled={busy || formBusy}
+            aria-describedby="ai-message-hint"
+          />
+          <p id="ai-message-hint" className="field-hint">
+            Include the buyer&apos;s Stellar address (starts with G), amount,
+            currency, what it is for, and the due date and time. If something
+            is missing, the assistant asks for it. The message is sent to Groq
+            through the local server and is not stored by Vouch.
+          </p>
+        </div>
+        <div className="button-row ai-actions">
+          <button
+            type="button"
+            className="button button-primary"
+            onClick={onParse}
+            disabled={busy || formBusy || !message.trim()}
+          >
+            {busy ? "Asking Groq…" : "Fill the form with AI"}
+          </button>
+        </div>
+      </div>
+
+      {error ? (
+        <p className="field-error ai-feedback" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      {result ? (
+        <div className="ai-result" role="status" aria-live="polite">
+          <p className="ai-question">{result.question}</p>
+          {result.notes.length > 0 ? (
+            <ul className="ai-notes">
+              {result.notes.map((note, index) => (
+                <li key={index}>{note}</li>
+              ))}
+            </ul>
+          ) : null}
+          <dl className="ai-draft-list">
+            {DRAFT_FIELDS.map((field) => {
+              const value = result.draft[field];
+              let displayValue = value ?? "Missing — needs your input";
+              if (field === "due" && value !== null) {
+                const dueMs = Date.parse(value);
+                if (!Number.isNaN(dueMs)) {
+                  displayValue = `${formatDateTime(
+                    BigInt(Math.floor(dueMs / 1000)),
+                  )} (your local time)`;
+                }
+              }
+              return (
+                <div
+                  key={field}
+                  className={`ai-field${value === null ? " ai-field-missing" : ""}`}
+                >
+                  <dt>{DRAFT_FIELD_LABELS[field]}</dt>
+                  <dd>{displayValue}</dd>
+                </div>
+              );
+            })}
+          </dl>
+          <p className="fine-print">
+            Draft from Groq model <code>{result.model}</code>. The fields were
+            copied into the editable form below; check them before recording.
+            AI can misread dates, amounts or addresses.
+          </p>
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -443,7 +678,19 @@ function CreatedPanel({
               {created.demo ? " · demo timing" : ""}
             </dd>
           </div>
+          {created.item ? (
+            <div>
+              <dt>Item (not saved)</dt>
+              <dd>{created.item}</dd>
+            </div>
+          ) : null}
         </dl>
+        {created.item ? (
+          <p className="fine-print">
+            The item note stayed in this browser tab only; off-chain storage is
+            not built yet.
+          </p>
+        ) : null}
 
         <ActionFeedback
           feedback={feedback}
