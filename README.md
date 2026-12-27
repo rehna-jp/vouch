@@ -4,13 +4,13 @@ A shared "pay later" book on Stellar: a seller records a debt, the buyer confirm
 
 ## Status (honest)
 
-- **Layer 1 (debt flow): built, unit-tested, and deployed to testnet** (live create → accept → pay run recorded below on the original Layer 1 deployment from commit `bd936c5`).
-- **Layer 2 (group guarantee, up to 5 vouchers): built, unit-tested (34 tests pass), and deployed to testnet** from commit `fdcded4`. The live group-guarantee contract has `vouch`, `claim` and `get_guarantees` with proportional loss and exact rounding, and was exercised in a real 3-voucher create → accept → vouch ×3 → partial payments → claim run (details below). Buyer/seller/late vouch rejections and sixth-voucher rejection are covered by the unit tests; the live run focused on the happy path and rounding.
-- **Layer 3 (AI entry with Groq): not started.**
-- **Layer 4 (cross-chain top-up): not started.**
-- **Web frontend: initial mobile-first, branded read-only preview built in `web/`** (Vite + React + TypeScript). It reads debt #1 and its group guarantee live from the deployed Layer 2 contract over Soroban RPC and renders the backing progress, voucher list and claim results. It follows the brand tokens in `AGENTS.md` (primary `#0F5C46`, accent `#F2A93B`, background `#F4F8F6`, cards `#FFFFFF`), uses Space Grotesk headings and uses `vouch-mark.svg` as logo and favicon. **Wallet connection and write actions are not wired up yet**, so the page is explicitly labelled read-only.
-- **Server and remaining app features: not started.** No off-chain text/item storage, shareable history link, WhatsApp reminder, AI entry UI or cross-chain top-up UI yet.
-- Names and item details are intentionally off-chain; nothing in this repo stores them yet.
+- **Layer 1 (debt flow): built, unit-tested, and deployed to testnet.** Live create → accept → pay run recorded below on the original Layer 1 deployment from commit `bd936c5`; the full Layer 1 flow (accept, reject, partial payments, record/confirm/cancel/reject cash) was also exercised on the current deployment through the web action layer (debts #2–#4 below).
+- **Layer 2 (group guarantee, up to 5 vouchers): built, unit-tested (34 Rust tests pass), and deployed to testnet** from commit `fdcded4`. The live group-guarantee contract has `vouch`, `claim` and `get_guarantees` with proportional loss and exact rounding. Live runs on the current deployment cover three real vouchers vouch → partial payments → cash paths → claim with unconfirmed cash pending → late final payment (debt #3), and two vouchers refunded in full after payment (debt #4). Buyer/seller/late-vouch rejections, sixth-voucher rejection, five-voucher rounding and double claim are covered by unit tests and (except the 5-voucher/rounding cases) by live expected-failure checks.
+- **Layer 3 (AI entry with Groq): not started.** No Groq call, no `GROQ_API_KEY` usage, no AI form.
+- **Layer 4 (cross-chain top-up with Circle CCTP): not started.** No CCTP chains configured, no forwarder call, no top-up UI.
+- **Web app (`web/`): built and wired to the live testnet contract** (Vite + React 19 + TypeScript, mobile-first, branded per `AGENTS.md`). It connects Stellar Wallets Kit (`3.0.0-beta.2`, testnet), reads live contract state over Soroban RPC and Horizon account balances, and exposes real transactions: record debt, accept/reject, pay USDC, record/cancel/reject/confirm cash, vouch with a required loss-risk checkbox, claim after grace. Includes a shareable debt link, a public shareable history page per wallet, a clearly labelled demo mode (120-second due window), and transaction links to stellar.expert. 19 web unit tests pass and `npm run build` passes.
+- **Server and remaining app features: not started.** No off-chain names/item details store, no WhatsApp reminder button, no AI entry UI, no cross-chain top-up UI. Names and item details are intentionally off-chain and are not collected anywhere yet.
+- **Signing note (honest):** the 26 live testnet transactions listed below were submitted by `npm run flow:live`, which calls the same `web/src/lib/actions.ts` action layer the UI buttons use, signed with local Stellar CLI test keys (`basicNodeSigner`). Browser signing through the Stellar Wallets Kit picker was verified up to opening the branded picker and restoring a connected session in headless Chrome (with Horizon balances and role-gated UI checked for seller, buyer, voucher and guest); no browser-extension-signed transaction is recorded here yet.
 
 ## Testnet deployment (Layer 2 group guarantee build)
 
@@ -87,7 +87,7 @@ This is the older Layer 1 deployment only (constructor `__constructor(token)`); 
 - Stellar CLI 30.0.1
 - Soroban Rust SDK 30.0.0 (`soroban-sdk = "=30.0.0"`)
 - Rust 1.98.0 with the `wasm32v1-none` target
-- Node 22.12+ (only needed for the app/server in later layers)
+- Node 22.12+ (web app in `web/`; verified with Node 24.20)
 
 ## Layer 1: debt flow
 
@@ -159,27 +159,121 @@ Full payment and claim rules:
 - **Events:** `debt_created`, `debt_accepted`, `debt_rejected`, `payment_made`, `cash_recorded`, `cash_cancelled`, `cash_rejected`, `cash_confirmed`, `debt_settled`, `vouched`, `guarantee_refunded`, `guarantee_claimed`, `voucher_settled`.
 - **Known limitation:** `get_history` loops over the debts of a single address. That is fine for a demo, but a very long history could eventually exceed per-transaction footprint limits. Pagination or per-party summary storage can be added later if needed.
 
-## Run the frontend (read-only preview)
+## Run the web app (demo)
 
-The branded mobile-first web app lives in `web/`. It needs Node 22.12+ and reads the live Layer 2 testnet deployment described above.
+The mobile-first web app lives in `web/` and needs Node 22.12+. It reads the live Layer 2 testnet deployment above.
 
 ```bash
 cd web
-npm install
-npm run dev      # http://localhost:5173
-npm run build    # type-check + production build into web/dist
+npm install          # once
+npm run demo         # starts the app on http://127.0.0.1:5173 and opens your browser
 ```
 
-Brand guidelines live in `AGENTS.md` and are implemented as CSS custom properties at the top of `web/src/styles.css`: primary `#0F5C46`, accent `#F2A93B`, background `#F4F8F6`, cards `#FFFFFF`. Headings use self-hosted Space Grotesk (`@fontsource-variable/space-grotesk`). `vouch-mark.svg` is used as the header/footer logo and as the favicon (`web/public/vouch-mark.svg`, byte-identical to the root file).
+Other commands:
 
-Current frontend scope is deliberately honest: it fetches `get_debt(1)` and `get_guarantees(1)` from `CD3FXWZR4H66QTIDWRZUJ646BV27HOAI3YZPIHDQCY7GEJCS2L6W4L3O` and shows live state, loading and error states. Wallet connection (Stellar Wallets Kit), creating/accepting/paying/vouching, AI entry, cross-chain top-up and the shareable history page are not implemented in the UI yet.
+```bash
+npm run dev          # dev server without opening a browser
+npm test             # 19 web unit tests (parsing, errors, permissions, routes, wallet gates)
+npm run build        # type-check + production build into web/dist
+npm run preview      # serve web/dist locally
+npm run flow:live    # real testnet walkthrough with local Stellar CLI keys (see below)
+```
+
+Routes (hash routing, works from any static host):
+
+- `#/` — home: live debt #1 read from the contract, how it works, risk warning, six-step "one judge, six wallets" guide.
+- `#/create` — seller records a debt (wallet required), then gets a shareable debt link, facts and the real transaction hash.
+- `#/debt/:id` — live debt page: status, parties, paid-by-buyer total, group-guarantee progress and voucher list, timing/settlement card, and the action cards for the connected role.
+- `#/history` — look up any Stellar testnet address; `#/history/:address` is the public shareable repayment history page (no wallet needed).
+
+What is wired on testnet:
+
+- **Wallet:** Stellar Wallets Kit `3.0.0-beta.2` with `defaultModules()` on testnet. The wallet bar reads XLM and USDC balances from Horizon testnet, reports unfunded/missing-trustline states, can add the USDC trustline (classic `changeTrust`, needs XLM for the fee), and links to Friendbot and Circle's faucet.
+- **Role-gated actions:** buttons appear only for the wallet that can sign them. Buyer: accept/reject (pending), pay USDC, record cash, cancel unconfirmed cash. Seller: confirm or reject unconfirmed cash, claim the guarantee after due + grace. Friends (not buyer or seller): vouch with USDC after ticking an explicit "I can lose the USDC I lock" checkbox, with the loss warning shown before locking. Every successful action shows its transaction hash linked to stellar.expert; the page re-reads contract state and wallet balances afterwards.
+- **Honest state and errors:** all numbers come from Soroban RPC or Horizon; read failures show an error with Retry, never a mocked fallback. Wallet and contract errors are mapped to plain messages (e.g. wrong wallet `#8`, overpay `#9`, buyer/seller vouch `#13`, claim too early `#15`, already claimed `#16`). Simulation-only failures never prompt the wallet.
+- **Demo mode:** the record form has a labelled "Demo mode — short due time (120s)" checkbox that sets `due = submit time + 120 seconds`. Debt pages tag short due windows (≤600s) as "Demo timing". Grace period is the deployed 30 seconds.
+- **Guarantee claim stays separate:** a claim is shown as a guarantee payout, never as a buyer payment, on the debt page and in history counts ("Guarantee claims"), and late-payment wording distinguishes a debt settled after a claim from one where vouchers were refunded.
+- **Ledger lag:** countdowns subtract 3 seconds for testnet ledger close time. `scripts/live-flow.ts` waits `due + grace + 4s` and retries contract code `#15` for up to 30 seconds because testnet ledger time trailed wall-clock time in the live run.
+- **Brand:** tokens are CSS custom properties at the top of `web/src/styles.css` (primary `#0F5C46`, accent `#F2A93B`, background `#F4F8F6`, cards `#FFFFFF`, ink `#10241D`). Headings use self-hosted Space Grotesk (`@fontsource-variable/space-grotesk`). `vouch-mark.svg` is the header/footer logo and favicon (`web/public/vouch-mark.svg`, byte-identical to the root file). Base styles are single-column mobile-first; grids and side columns are added with `min-width` media queries.
+
+Honest limits of the web app:
+
+- Names and item details are not collected; the off-chain text server is not built.
+- No AI entry (Layer 3), no cross-chain top-up button or CCTP config (Layer 4), no WhatsApp reminder button.
+- Browser signing through the Stellar Wallets Kit picker was verified to open the branded modal and restore the connected session; the real transactions below were signed through the same action layer using local Stellar CLI test keys (`npm run flow:live`), not a browser extension in an automated test.
+- The "Connect wallet / disconnect" happy path with a real extension (e.g. Varial on testnet) needs a manual check by a judge with the extension installed.
+
+### Live testnet run through the web action layer (debts #2–#5)
+
+`web/scripts/live-flow.ts` (`npm run flow:live` from `web/`) drives the same `src/lib/actions.ts` functions the UI buttons call. It reads local key names from `stellar keys` (`vouch-seller`, `vouch-buyer`, `vouch-voucher1..3`; override with `VOUCH_SELLER_KEY`, `VOUCH_BUYER_KEY`, `VOUCH_VOUCHER1_KEY`, `VOUCH_VOUCHER2_KEY`, `VOUCH_VOUCHER3_KEY`), never prints or stores secrets, and submits real testnet transactions. Debts #3 and #4 were completed across two runs because the first run stopped at the claim boundary (testnet ledger time was behind wall clock); a one-off continuation finished claim, late payment, debt #4 and the reject of debt #2. The committed script now includes that wait/retry fix.
+
+All 26 hashes below were re-checked with testnet RPC `getTransaction` and returned `status: SUCCESS`; raw transactions are at `https://stellar.expert/explorer/testnet/tx/<hash>`.
+
+**Debt #2 — first `flow:live` run, rejected.** This run created a 5 USDC demo-timing debt, then exposed a real bug: the SDK simulates lazily when `isReadCall` is read, so the contract error `#8` from a wrong-wallet accept was not mapped. `runAction` was fixed to catch and map it (no transaction was signed or submitted). The pending debt was later rejected by the buyer.
+
+| Step | Tx hash | Ledger |
+| --- | --- | --- |
+| `create_debt` (5 USDC, demo due) | `4f7e401d79200f1e36226bd22d72b674c716bece5709c64c6b95b1930d145119` | 6471669 |
+| `reject` (buyer, tidied history) | `85a2185582c9fbf928337bfbf938dc0343e8f210d9747bda312767d6c6b534b6` | 6471731 |
+
+**Debt #3 — group guarantee, cash paths, claim with pending cash, late final payment.** 5 USDC, demo timing (`due` = create + 120s), three vouchers (0.50 / 0.30 / 0.20), partial on-chain payments, confirmed cash, cancelled cash, rejected cash, an unconfirmed cash record before the claim, then a claim after grace, then the buyer paid the remaining 2.00 late.
+
+| Step | Tx hash | Ledger |
+| --- | --- | --- |
+| `create_debt` (5 USDC) | `e3b04171fc908933058dba85e2cf2533d6e037922d11f9505b995e400ba25765` | 6471676 |
+| `accept` (buyer) | `d9a5256f636e5d4424f987a1aa9fd8f45ab4f8c90cf3642084981afddf42de33` | 6471678 |
+| `vouch` voucher 1: 0.50 | `66b6eca5d46f62a488b187e1ff30b730bda7244056b41cffd835d4459c743832` | 6471680 |
+| `vouch` voucher 2: 0.30 | `48c100f7e58c1e67f149d97183c27974ebe0bde9d9c6cce74199e2819d906a1b` | 6471681 |
+| `vouch` voucher 3: 0.20 | `9f6c3c92183c73ebeed7dbdc38fe54c0ec075d721ce9ede362b20461aa18f164` | 6471682 |
+| `pay` buyer: 1.00 | `6452c298c650fbfe4deeaa8c3802d8aff3ccbe33b45aec29c78422f65ed84b43` | 6471683 |
+| `record_cash` buyer: 0.50 | `3a7cf4d5162d85603f90c7ea00a91e8facdc0979f146330c7e9be14fb26bcfe9` | 6471684 |
+| `confirm_cash` seller: 0.50 | `60c78307c79f23c4b56fd799cb93c53b56b060150b0e9e3af1f8dbf391181aef` | 6471686 |
+| `record_cash` buyer: 0.40 (to cancel) | `3b89a39e74b6378054344753b6bc55c3b3f295a634f6ae11086a8bc407a58166` | 6471687 |
+| `cancel_cash` buyer: 0.40 | `1ae9e442b0842c509a568313db7e0cbf909e84a195778785823454a80e1227a6` | 6471688 |
+| `record_cash` buyer: 0.40 (to reject) | `e3f94633796811bebe89095b387f3262924d2e5343b003060bbf76fdcf059ce5` | 6471690 |
+| `reject_cash` seller: 0.40 | `ab969e34bdf9608b5796284296c3d2d434d04b7e5d1bb975a81776c2827d30ba` | 6471691 |
+| `pay` buyer: 0.50 | `33a7b6bd2e9cdc8319d870313170a4cdc1e62b66a5274733da41ebce5b6df0c5` | 6471692 |
+| `record_cash` buyer: 0.25 before claim | `06e22dc18f492161d1f502739abbef7ce346969e8a8f7022ed2a25c6e5b20eb4` | 6471701 |
+| `claim` seller: 1.00 (strictly after due + 30s grace) | `d3cd4ff6948f92d6e8f718fd28a5ab7ba511929823b3fef256fc7ffa4382eed8` | 6471723 |
+| `pay` buyer: remaining 2.00 | `f562a46e5702405332d4598885a1db4d6533125df48e078ce190c7c0ee78f7a5` | 6471724 |
+
+Contract state read back after the run:
+
+- After claim: `status: Accepted`, `guarantee_claimed: true`, `guarantee_claimed_amount: 1.0000000`, `balance: 2.0000000`, `pending_cash: 0` (the unconfirmed 0.25 was cleared and never counted), `paidByBuyer` still `2.0000000` (the claim is not a buyer payment).
+- After final payment: `status: PaidLate`, `balance: 0`, `paidByBuyer: 4.0000000` across 4 payment entries (on-chain 1.00, confirmed cash 0.50, on-chain 0.50, on-chain 2.00), `guarantee_claimed: true` with `1.0000000`.
+- Guarantees (all `Claimed`): voucher 1 locked 0.50 → loss 0.50, returned 0.00; voucher 2 locked 0.30 → loss 0.30, returned 0.00; voucher 3 locked 0.20 → loss 0.20, returned 0.00.
+- Expected failures confirmed live (simulation-only, nothing signed): wrong wallet accepts (`#8`), buyer overpays (`#9`), buyer vouches for own debt (`#13`), claim during grace (`#15`), claim right at grace end before ledger time (`#15` — this is why the script now retries), second claim (`#16`).
+
+**Debt #4 — two vouchers, full payment before due, full refunds.** 2 USDC, demo timing.
+
+| Step | Tx hash | Ledger |
+| --- | --- | --- |
+| `create_debt` (2 USDC) | `5db2bdd1ecb2b4a3f593ca76e2a8e6249b6538943edad906980d2e9989281c79` | 6471725 |
+| `accept` (buyer) | `6749533a3ad98d63cb05be84d803f6d5a3cb423d37d17220f9ef97f6476acc2c` | 6471726 |
+| `vouch` voucher 1: 0.20 | `e88ab9ad4f375f13a39e4fe5598d13c632ea546c9df5af63559df3635fe24d36` | 6471727 |
+| `vouch` voucher 2: 0.30 | `379c50390dbd197cf795af7f721d9a3deea69d187104ed49cafb7aa2dac6458a` | 6471728 |
+| `pay` buyer: 2.00 in full | `9d850d4beb763a57c7f2d51d87d67058136a53359ee77fc0a4da48e00695d0a7` | 6471729 |
+
+Final state: `status: PaidOnTime`, `balance: 0`, `paidByBuyer: 2.0000000`; both guarantees `Refunded` with loss 0 and returned 0.20 / 0.30 respectively.
+
+**Debt #5 — open accepted debt left on testnet for the UI demo.** 2 USDC, due 2 hours after recording (normal timing, no demo tag). Left in `Accepted` with one active vouch so judges can open `#/debt/5` and see the buyer pay/cash cards, the seller waiting claim card, and the friend vouch card with the risk warning.
+
+| Step | Tx hash | Ledger |
+| --- | --- | --- |
+| `create_debt` (2 USDC, seller) | `36ff99f5befb5b8d370c4bd40e4339610547af65acd6730ee0c71bd7a626b14b` | 6471745 |
+| `accept` (buyer) | `8cb0d62398884126e36112d06b9ec1eb5f3a2e4a07cf0f7d8b004dc88ff74865` | 6471746 |
+| `vouch` voucher 3: 0.50 | `20f8c8872ad843b9a422d4adf53838d92fe7bd8fd504f1729241c060d9e6056c` | 6471747 |
+
+State at last check: `status: Accepted`, `balance: 2.0000000`, `paidByBuyer: 0`, `guarantee_claimed: false`, one `Active` guarantee from voucher 3 for 0.50. If you read this much later the debt may be overdue; the vouch stays locked until the buyer pays in full or the seller claims after grace.
+
+Addresses for the demo (public keys; secret keys are local CLI keys and never committed): seller `GAYSE3S5Q3C5V5Q5QSXG3R4OA5F7NG2HYSS66KXI2P5TH6S3ZCCH6DFJ`, buyer `GBAFVYMBYH5HKJA3EMVLC7JKXSNMSTKASTB6DDASQXOFMCO54KITAX2A`, voucher 1 `GCZAXP5MU6QWMSH26ZGHNPPJ7CQ5L6W7XNIS26VHVMFLYX2U46LQHVOW`, voucher 2 `GDIATVLIKH3G2SBOVXAXFY2I5YTNWVLFSZXF7Z3FELO546TAY7UX2C3R`, voucher 3 `GDZ6P5M2SJCQS2IGQU5EZME7AUW5VA6MZT3VSMP5QLB3DKHBJ2ZHTWJF`.
 
 ## Run tests and build
 
 ```bash
 cargo test
 stellar contract build
-cd web && npm run build
+cd web && npm test && npm run build
 ```
 
-Last verified locally: 34 unit tests pass; WASM builds to 27,710 bytes (`target/wasm32v1-none/release/vouch.wasm`), SHA-256 `959283af34a55c671960ceb2bd30531e03b5bb2ea7dd508d7a64cd26d5a16d2f`. Layer 2 tests cover one and five vouchers, sixth-voucher rejection, a voucher topping up, buyer/seller rejection, vouching at/after `due`, proportional loss with base-unit rounding leftovers (three and five vouchers), partial payment before a claim, pending cash ignored and cleared, partial claim leaving the debt open, full refunds on on-chain and confirmed-cash settlement, double claim, claim timing and authorization, guarantee TTL, and a custom grace period. Layer 1 tests confirm `cancel_cash`, seller cash rejection (`reject_cash`), and buyer history only on acceptance.
+Last verified locally: 34 Rust unit tests and 19 web unit tests pass; WASM builds to 27,710 bytes (`target/wasm32v1-none/release/vouch.wasm`), SHA-256 `959283af34a55c671960ceb2bd30531e03b5bb2ea7dd508d7a64cd26d5a16d2f`; web production build succeeds; the 26 live testnet transactions above are `SUCCESS`. Layer 2 Rust tests cover one and five vouchers, sixth-voucher rejection, a voucher topping up, buyer/seller rejection, vouching at/after `due`, proportional loss with base-unit rounding leftovers (three and five vouchers), partial payment before a claim, pending cash ignored and cleared, partial claim leaving the debt open, full refunds on on-chain and confirmed-cash settlement, double claim, claim timing and authorization, guarantee TTL, and a custom grace period. Layer 1 tests confirm `cancel_cash`, seller cash rejection (`reject_cash`), and buyer history only on acceptance. Web tests cover USDC parsing, formatting, contract error parsing, buyer-paid totals excluding claims, debt validation, wallet gates, role/time permissions, routes, and duration formatting.
