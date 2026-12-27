@@ -10,5 +10,8 @@ dist/
 .env.*
 !.env.example
 
+# Local off-chain note store runtime data
+server/data/
+
 # OS / editor
 .DS_Store

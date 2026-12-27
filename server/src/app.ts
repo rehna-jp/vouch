@@ -1,18 +1,35 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   DEFAULT_MODEL,
   GroqError,
   MAX_MESSAGE_LENGTH,
   parseDebtWithGroq,
 } from "./parse.js";
+import {
+  NoteInputError,
+  NoteStoreError,
+  createNoteStore,
+  normalizeDebtId,
+  normalizeNoteInput,
+} from "./notes.js";
 
 const MAX_BODY_BYTES = 8 * 1024;
+const DEFAULT_DATA_FILE = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "data",
+  "notes.json",
+);
 
 export interface VouchServerOptions {
   /** Defaults to process.env. Tests can pass a fixed environment. */
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
   now?: () => Date;
+  /** Off-chain note JSON file. Defaults to VOUCH_DATA_FILE or server/data/notes.json. */
+  dataFile?: string;
 }
 
 class HttpError extends Error {
@@ -73,7 +90,7 @@ function readBody(req: IncomingMessage): Promise<string> {
           new HttpError(
             413,
             "payload_too_large",
-            `The request is too large. Keep the message under ${MAX_MESSAGE_LENGTH} characters.`,
+            "The request body is too large (limit 8 KiB).",
           ),
         );
         return;
@@ -99,6 +116,14 @@ function parseJsonObject(text: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+function parseJsonValue(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new HttpError(400, "bad_request", "Send valid JSON.");
+  }
+}
+
 function validateTimeZone(value: unknown): string {
   if (value === undefined || value === null || value === "") return "UTC";
   if (typeof value !== "string" || value.length > 64) {
@@ -113,9 +138,10 @@ function validateTimeZone(value: unknown): string {
 }
 
 /**
- * Small local API for Layer 3 AI entry. It only parses text into a draft:
- * it has no wallet keys, never signs, never moves money, and never stores the
- * message. The Groq key is read from server-side env only.
+ * Small local API for Layer 3 AI entry and optional off-chain item/name notes.
+ * It has no wallet keys, never signs and never moves money. The AI route only
+ * parses text into a draft and never stores the message. The Groq key is read
+ * from server-side env only.
  */
 export function createVouchServer(options: VouchServerOptions = {}): Server {
   const env = options.env ?? process.env;
@@ -123,6 +149,10 @@ export function createVouchServer(options: VouchServerOptions = {}): Server {
   const clock = options.now ?? (() => new Date());
   const apiKey = (env.GROQ_API_KEY ?? "").trim();
   const model = (env.GROQ_MODEL ?? "").trim() || DEFAULT_MODEL;
+  const dataFile =
+    options.dataFile ??
+    ((env.VOUCH_DATA_FILE ?? "").trim() || DEFAULT_DATA_FILE);
+  const noteStore = createNoteStore({ dataFile, now: clock });
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -200,6 +230,45 @@ export function createVouchServer(options: VouchServerOptions = {}): Server {
       return;
     }
 
+    const noteMatch = /^\/api\/debts\/([^/]+)\/note$/.exec(path);
+    if (noteMatch) {
+      if (req.method !== "GET" && req.method !== "PUT") {
+        sendJson(
+          res,
+          405,
+          { error: { code: "method_not_allowed", message: "Use GET or PUT." } },
+          { Allow: "GET, PUT" },
+        );
+        return;
+      }
+      let rawId: string;
+      try {
+        rawId = decodeURIComponent(noteMatch[1] ?? "");
+      } catch {
+        throw new HttpError(400, "bad_request", "Debt id must be a positive integer.");
+      }
+      const debtId = normalizeDebtId(rawId);
+      if (debtId === null) {
+        throw new HttpError(
+          400,
+          "bad_request",
+          "Debt id must be a positive integer (up to 20 digits).",
+        );
+      }
+
+      if (req.method === "GET") {
+        const note = await noteStore.get(debtId);
+        sendJson(res, 200, { note });
+        return;
+      }
+
+      const body = parseJsonValue(await readBody(req));
+      const values = normalizeNoteInput(body);
+      const note = await noteStore.put(debtId, values);
+      sendJson(res, 200, { note });
+      return;
+    }
+
     sendError(res, 404, "not_found", "Unknown API route.");
   };
 
@@ -215,6 +284,14 @@ export function createVouchServer(options: VouchServerOptions = {}): Server {
       }
       if (error instanceof GroqError) {
         sendError(res, error.status, error.code, error.message);
+        return;
+      }
+      if (error instanceof NoteInputError) {
+        sendError(res, 400, "bad_request", error.message);
+        return;
+      }
+      if (error instanceof NoteStoreError) {
+        sendError(res, 500, "note_store_error", error.message);
         return;
       }
       console.error(

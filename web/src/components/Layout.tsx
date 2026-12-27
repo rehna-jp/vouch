@@ -409,10 +409,11 @@ export function Footer() {
         <p className="footer-note">
           Testnet only. Contract state is read live from Stellar testnet over
           Soroban RPC; transactions are real testnet transactions with real
-          explorer links. Names and item details stay off-chain; the off-chain
-          store is not built yet. AI entry (Layer 3) runs through the local
-          server, while cross-chain top-up (Layer 4) and the WhatsApp reminder
-          are not built yet.
+          explorer links. AI entry (Layer 3) and optional item/name notes run
+          through the local server: notes are unauthenticated off-chain
+          metadata, not on-chain and not verified by the contract. WhatsApp
+          reminders open WhatsApp with ready-written text and send nothing until
+          you press send. Cross-chain top-up (Layer 4) is not built yet.
         </p>
         <div className="footer-links">
           <a

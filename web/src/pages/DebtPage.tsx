@@ -10,6 +10,7 @@ import {
 import { useAction } from "../hooks/useAction";
 import { useDebt } from "../hooks/useDebt";
 import { useNowSeconds } from "../hooks/useNowSeconds";
+import { useResource, type ResourceState } from "../hooks/useResource";
 import { useWallet } from "../hooks/WalletProvider";
 import {
   acceptDebt,
@@ -37,10 +38,12 @@ import {
   type LiveDebt,
 } from "../lib/contract";
 import { walletGate, type WalletSnapshot } from "../lib/gating";
+import { fetchDebtNote, type DebtNote } from "../lib/notes";
 import {
   getViewerPermissions,
   type VouchBlockedReason,
 } from "../lib/permissions";
+import { whatsAppReminderUrl } from "../lib/reminder";
 import { debtPath, historyPath, shareUrl } from "../lib/routes";
 
 /**
@@ -191,6 +194,10 @@ function DebtDetail({
   const canUsdc = usdcGate === null;
   const action = useAction();
   const busy = action.pending;
+  const noteResource = useResource<DebtNote | null>(
+    `note:${debt.id.toString()}`,
+    (signal) => fetchDebtNote(debt.id, { signal }),
+  );
 
   const [confirmingReject, setConfirmingReject] = useState(false);
   const [payInput, setPayInput] = useState("");
@@ -1225,6 +1232,9 @@ function DebtDetail({
   }
 
   const activeGuarantees = totalBacked(guarantees);
+  const noteData = noteResource.state.kind === "ready" ? noteResource.state.data : null;
+  const unpaidStatus: "Pending" | "Accepted" | null =
+    debt.status === "Pending" || debt.status === "Accepted" ? debt.status : null;
 
   return (
     <>
@@ -1297,6 +1307,35 @@ function DebtDetail({
             label="Shareable link"
             hint="Anyone can open this read-only link. Action buttons appear only for the wallet that is allowed to sign them."
           />
+          {unpaidStatus ? (
+            <div className="reminder-box">
+              <a
+                className="button button-whatsapp"
+                href={whatsAppReminderUrl({
+                  debtId: debt.id,
+                  status: unpaidStatus,
+                  amount: debt.amount,
+                  balance: debt.balance,
+                  due: debt.due,
+                  item: noteData?.item ?? null,
+                  sellerName: noteData?.sellerName ?? null,
+                  buyerName: noteData?.buyerName ?? null,
+                  link: shareUrl(debtPath(debt.id)),
+                })}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Send reminder on WhatsApp
+              </a>
+              <p className="fine-print">
+                Opens WhatsApp with a ready-written{" "}
+                {unpaidStatus === "Pending"
+                  ? "message asking the buyer to review and accept or reject this debt"
+                  : `message showing ${formatUsdExact(debt.balance)} still unpaid (due ${formatDateTime(debt.due)})`}
+                . Nothing is sent until you press send in WhatsApp.
+              </p>
+            </div>
+          ) : null}
         </div>
 
         <div className="debt-links detail-links">
@@ -1336,6 +1375,8 @@ function DebtDetail({
         </aside>
 
         <div className="debt-main">
+          <OffChainNoteCard state={noteResource.state} onRetry={noteResource.reload} />
+
           <section className="card action-card" aria-labelledby="guarantee-title">
             <p className="card-kicker">Group guarantee</p>
             <h2 id="guarantee-title">Friends who back this debt</h2>
@@ -1391,5 +1432,101 @@ function DebtDetail({
         </div>
       </div>
     </>
+  );
+}
+
+function OffChainNoteCard({
+  state,
+  onRetry,
+}: {
+  state: ResourceState<DebtNote | null>;
+  onRetry: () => void;
+}) {
+  return (
+    <section className="card action-card note-card" aria-labelledby="offchain-note-title">
+      <p className="card-kicker">Off-chain note · seller-provided</p>
+      <h2 id="offchain-note-title">Item and names</h2>
+
+      {state.kind === "loading" ? (
+        <p className="note-status" role="status">
+          Looking for an off-chain note on the Vouch server…
+        </p>
+      ) : null}
+
+      {state.kind === "error" ? (
+        <div className="warning-box" role="alert">
+          <span className="warning-icon" aria-hidden="true">!</span>
+          <div>
+            <strong>Off-chain note unavailable</strong>
+            <p>Could not load off-chain item and names: {state.message}</p>
+            <p>
+              The on-chain debt above is live and authoritative; only this
+              optional off-chain note is missing.
+            </p>
+            <div className="button-row">
+              <button
+                type="button"
+                className="button button-secondary button-compact"
+                onClick={onRetry}
+              >
+                Retry note
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {state.kind === "ready" && state.data === null ? (
+        <p className="note-empty">
+          No off-chain item or names were saved for this debt. Only the
+          on-chain fields above are available.
+        </p>
+      ) : null}
+
+      {state.kind === "ready" && state.data !== null ? (
+        <>
+          <dl className="facts-grid compact-facts note-facts">
+            {state.data.item ? (
+              <div>
+                <dt>Item</dt>
+                <dd>{state.data.item}</dd>
+              </div>
+            ) : null}
+            {state.data.sellerName ? (
+              <div>
+                <dt>Seller name</dt>
+                <dd>{state.data.sellerName}</dd>
+              </div>
+            ) : null}
+            {state.data.buyerName ? (
+              <div>
+                <dt>Buyer name</dt>
+                <dd>{state.data.buyerName}</dd>
+              </div>
+            ) : null}
+          </dl>
+          <p className="fine-print">
+            Seller-provided off-chain metadata from the local Vouch server note
+            file, saved{" "}
+            {new Date(state.data.updatedAt).toLocaleString("en-US", {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+              hour: "numeric",
+              minute: "2-digit",
+            })}
+            . It is not on-chain, not verified by the contract, and anyone with
+            server access can change it.
+          </p>
+        </>
+      ) : null}
+
+      {state.kind !== "ready" || state.data === null ? (
+        <p className="fine-print">
+          Notes are optional local metadata stored by the Vouch server, not on
+          Stellar and not verified by the contract.
+        </p>
+      ) : null}
+    </section>
   );
 }

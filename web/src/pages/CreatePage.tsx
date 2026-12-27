@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { ActionFeedback } from "../components/ActionFeedback";
 import { ShareLinkBox } from "../components/CopyButton";
 import { AddressLink } from "../components/DebtBits";
@@ -6,6 +6,13 @@ import { useAction, type ActionFeedbackState } from "../hooks/useAction";
 import { useNowSeconds } from "../hooks/useNowSeconds";
 import { useWallet } from "../hooks/WalletProvider";
 import { createDebt, validateCreateDebt } from "../lib/actions";
+import { messageOf } from "../lib/errors";
+import {
+  buildNoteInput,
+  saveDebtNote,
+  type DebtNote,
+  type NoteInput,
+} from "../lib/notes";
 import {
   AiError,
   DRAFT_FIELD_LABELS,
@@ -57,7 +64,15 @@ interface CreatedDebt {
   due: bigint;
   demo: boolean;
   item: string | null;
+  sellerName: string | null;
+  buyerName: string | null;
 }
+
+type NoteSaveState =
+  | { kind: "none" }
+  | { kind: "saving" }
+  | { kind: "saved"; note: DebtNote }
+  | { kind: "error"; message: string };
 
 export function CreatePage() {
   return (
@@ -66,11 +81,12 @@ export function CreatePage() {
         <p className="kicker">Layer 1 · Record a debt</p>
         <h1 className="page-title">Record a debt for a buyer.</h1>
         <p className="page-lede">
-          You are the seller. The buyer, amount and due date go on-chain. Names
-          and item details stay off-chain; the off-chain store is not built
-          yet, so an item note stays in this form and is not saved. Nothing
-          moves until you sign in your wallet, and the buyer must accept before
-          the debt counts on their public history.
+          You are the seller. The buyer, amount and due date go on-chain. Item
+          and names stay off-chain: after the on-chain debt confirms, the local
+          server saves the optional note to its off-chain store. It is not
+          written to Stellar and not verified by the contract. Nothing moves
+          until you sign in your wallet, and the buyer must accept before the
+          debt counts on their public history.
         </p>
       </div>
       <CreateBody />
@@ -125,10 +141,14 @@ function CreateFlow() {
   const [amountInput, setAmountInput] = useState("");
   const [currency, setCurrency] = useState("USDC");
   const [item, setItem] = useState("");
+  const [sellerName, setSellerName] = useState("");
+  const [buyerName, setBuyerName] = useState("");
   const [dueInput, setDueInput] = useState(defaultDueValue);
   const [demo, setDemo] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<CreatedDebt | null>(null);
+  const [noteState, setNoteState] = useState<NoteSaveState>({ kind: "none" });
+  const noteRequestRef = useRef(0);
   const [aiMessage, setAiMessage] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -150,6 +170,21 @@ function CreateFlow() {
 
   const amountPreview = parseUsdcInput(amountInput);
   const demoDuePreview = now + NETWORK.demoDueSeconds;
+
+  const saveCreatedNote = async (id: bigint, input: NoteInput) => {
+    const requestId = ++noteRequestRef.current;
+    setNoteState({ kind: "saving" });
+    try {
+      const note = await saveDebtNote(id, input);
+      if (noteRequestRef.current === requestId) {
+        setNoteState({ kind: "saved", note });
+      }
+    } catch (saveError) {
+      if (noteRequestRef.current === requestId) {
+        setNoteState({ kind: "error", message: messageOf(saveError) });
+      }
+    }
+  };
 
   const handleParse = async () => {
     if (aiBusy || busy) return;
@@ -250,6 +285,7 @@ function CreateFlow() {
     );
 
     if (result) {
+      const noteInput = buildNoteInput({ item, sellerName, buyerName });
       setCreated({
         id: result.value,
         seller: address,
@@ -257,8 +293,16 @@ function CreateFlow() {
         amount,
         due,
         demo: demoUsed,
-        item: item.trim() ? item.trim() : null,
+        item: noteInput?.item ?? null,
+        sellerName: noteInput?.sellerName ?? null,
+        buyerName: noteInput?.buyerName ?? null,
       });
+      if (noteInput) {
+        void saveCreatedNote(result.value, noteInput);
+      } else {
+        noteRequestRef.current += 1;
+        setNoteState({ kind: "none" });
+      }
     }
   };
 
@@ -267,13 +311,26 @@ function CreateFlow() {
       <CreatedPanel
         created={created}
         feedback={action.feedback}
+        noteState={noteState}
+        onRetryNote={() => {
+          const input = buildNoteInput({
+            item: created.item ?? "",
+            sellerName: created.sellerName ?? "",
+            buyerName: created.buyerName ?? "",
+          });
+          if (input) void saveCreatedNote(created.id, input);
+        }}
         onDismiss={action.reset}
         onAnother={() => {
+          noteRequestRef.current += 1;
+          setNoteState({ kind: "none" });
           setCreated(null);
           setBuyer("");
           setAmountInput("");
           setCurrency("USDC");
           setItem("");
+          setSellerName("");
+          setBuyerName("");
           setDueInput(defaultDueValue());
           setDemo(false);
           setError(null);
@@ -409,11 +466,50 @@ function CreateFlow() {
             aria-describedby="create-item-hint"
           />
           <p id="create-item-hint" className="field-hint">
-            Names and item details stay off-chain. No off-chain store is built
-            yet, so this text is not saved on-chain or by the server; it only
-            stays in this form and the confirmation below.
+            Saved after recording to the local off-chain note store on the
+            Vouch server. It is not written to Stellar and the contract cannot
+            verify it. Anyone with server access can change the note.
           </p>
         </div>
+
+        <div className="field-pair">
+          <div className="field">
+            <label className="field-label" htmlFor="create-seller-name">
+              Your name (optional, off-chain)
+            </label>
+            <input
+              id="create-seller-name"
+              className="input"
+              type="text"
+              autoComplete="name"
+              maxLength={80}
+              placeholder="e.g. Alex"
+              value={sellerName}
+              onChange={(event) => setSellerName(event.target.value)}
+              disabled={fieldsBusy}
+            />
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor="create-buyer-name">
+              Buyer&apos;s name (optional, off-chain)
+            </label>
+            <input
+              id="create-buyer-name"
+              className="input"
+              type="text"
+              autoComplete="off"
+              maxLength={80}
+              placeholder="e.g. Sam"
+              value={buyerName}
+              onChange={(event) => setBuyerName(event.target.value)}
+              disabled={fieldsBusy}
+            />
+          </div>
+        </div>
+        <p className="field-hint field-pair-hint">
+          Names stay off-chain with the item note and are saved only after the
+          on-chain debt confirms. Leave them blank to save nothing off-chain.
+        </p>
 
         <label className={`check-card${demo ? " is-checked" : ""}`}>
           <input
@@ -622,15 +718,20 @@ function AiEntryCard({
 function CreatedPanel({
   created,
   feedback,
+  noteState,
+  onRetryNote,
   onDismiss,
   onAnother,
 }: {
   created: CreatedDebt;
   feedback: ActionFeedbackState | null;
+  noteState: NoteSaveState;
+  onRetryNote: () => void;
   onDismiss: () => void;
   onAnother: () => void;
 }) {
   const link = shareUrl(debtPath(created.id));
+  const hasNote = Boolean(created.item || created.sellerName || created.buyerName);
 
   return (
     <div className="form-stack">
@@ -680,15 +781,65 @@ function CreatedPanel({
           </div>
           {created.item ? (
             <div>
-              <dt>Item (not saved)</dt>
+              <dt>Item (off-chain)</dt>
               <dd>{created.item}</dd>
             </div>
           ) : null}
+          {created.sellerName ? (
+            <div>
+              <dt>Seller name (off-chain)</dt>
+              <dd>{created.sellerName}</dd>
+            </div>
+          ) : null}
+          {created.buyerName ? (
+            <div>
+              <dt>Buyer name (off-chain)</dt>
+              <dd>{created.buyerName}</dd>
+            </div>
+          ) : null}
         </dl>
-        {created.item ? (
+        {noteState.kind === "saving" ? (
+          <p className="note-status" role="status">
+            Saving item and names to the local off-chain note store…
+          </p>
+        ) : null}
+        {noteState.kind === "saved" ? (
+          <p className="note-status note-status-ok" role="status">
+            Off-chain note saved. It is not on-chain and the contract does not
+            verify it. Saved{" "}
+            {new Date(noteState.note.updatedAt).toLocaleString("en-US", {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+              hour: "numeric",
+              minute: "2-digit",
+            })}
+            .
+          </p>
+        ) : null}
+        {noteState.kind === "error" ? (
+          <div className="warning-box note-save-error" role="alert">
+            <span className="warning-icon" aria-hidden="true">!</span>
+            <div>
+              <strong>On-chain debt recorded, off-chain note not saved</strong>
+              {noteState.message}
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="button button-secondary button-compact"
+                  onClick={onRetryNote}
+                >
+                  Retry saving note
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+        {hasNote && noteState.kind !== "error" ? (
           <p className="fine-print">
-            The item note stayed in this browser tab only; off-chain storage is
-            not built yet.
+            Item and names are stored separately from the Stellar transaction in
+            the server&apos;s local note file. They never go on-chain and are not
+            verified by the contract.
           </p>
         ) : null}
 

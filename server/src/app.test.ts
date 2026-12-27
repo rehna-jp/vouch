@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import type { AddressInfo } from "node:net";
 import { createVouchServer, type VouchServerOptions } from "./app.js";
@@ -192,6 +195,108 @@ test("POST /api/parse-debt validates request shape, length, and timezone", async
       }
     },
   );
+});
+
+test("off-chain note routes validate input, save by debt id and isolate debts", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "vouch-api-notes-"));
+  const dataFile = path.join(dir, "notes.json");
+  try {
+    await withServer({ env: {}, dataFile }, async (baseUrl) => {
+      const absent = await fetch(`${baseUrl}/api/debts/5/note`);
+      assert.equal(absent.status, 200);
+      assert.deepEqual(await absent.json(), { note: null });
+
+      const put = await fetch(`${baseUrl}/api/debts/5/note`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          item: "  Lunch   with Sam ",
+          sellerName: "Alex",
+          buyerName: "",
+        }),
+      });
+      assert.equal(put.status, 200);
+      const expected = {
+        debtId: "5",
+        item: "Lunch with Sam",
+        sellerName: "Alex",
+        buyerName: null,
+        updatedAt: NOW.toISOString(),
+      };
+      assert.deepEqual((await put.json()) as { note: unknown }, { note: expected });
+
+      const get = await fetch(`${baseUrl}/api/debts/5/note`);
+      assert.equal(get.status, 200);
+      assert.deepEqual((await get.json()) as { note: unknown }, { note: expected });
+
+      const other = await fetch(`${baseUrl}/api/debts/6/note`);
+      assert.deepEqual(await other.json(), { note: null });
+
+      for (const id of ["0", "01", "abc", "-2", "18446744073709551616"]) {
+        const badId = await fetch(`${baseUrl}/api/debts/${id}/note`);
+        assert.equal(badId.status, 400);
+        const body = (await badId.json()) as { error: { code: string } };
+        assert.equal(body.error.code, "bad_request");
+      }
+
+      const badBodies: Array<{ body: unknown; status: number }> = [
+        { body: "{not json", status: 400 },
+        { body: "[]", status: 400 },
+        { body: {}, status: 400 },
+        { body: { item: "   " }, status: 400 },
+        { body: { item: 123 }, status: 400 },
+        { body: { item: "x".repeat(201) }, status: 400 },
+        { body: { sellerName: "x".repeat(81) }, status: 400 },
+        { body: { buyerName: "x".repeat(81) }, status: 400 },
+        { body: { item: "Lunch", extra: "nope" }, status: 400 },
+        { body: JSON.stringify({ item: "x".repeat(9000) }), status: 413 },
+      ];
+      for (const entry of badBodies) {
+        const response = await fetch(`${baseUrl}/api/debts/5/note`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body:
+            typeof entry.body === "string"
+              ? entry.body
+              : JSON.stringify(entry.body),
+        });
+        assert.equal(response.status, entry.status, JSON.stringify(entry.body));
+        const body = (await response.json()) as { error?: { code: string } };
+        if (entry.status === 413) {
+          assert.equal(body.error?.code, "payload_too_large");
+        } else {
+          assert.ok(body.error, "expected JSON error");
+        }
+      }
+
+      for (const method of ["POST", "DELETE"]) {
+        const wrong = await fetch(`${baseUrl}/api/debts/5/note`, { method });
+        assert.equal(wrong.status, 405);
+        assert.equal(wrong.headers.get("allow"), "GET, PUT");
+      }
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("off-chain note store corruption returns an honest 500 without leaking file paths", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "vouch-api-notes-"));
+  const dataFile = path.join(dir, "notes.json");
+  try {
+    await writeFile(dataFile, "{broken", "utf8");
+    await withServer({ env: {}, dataFile }, async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/api/debts/5/note`);
+      assert.equal(response.status, 500);
+      const text = await response.text();
+      assert.ok(!text.includes(dataFile));
+      const body = JSON.parse(text) as { error: { code: string; message: string } };
+      assert.equal(body.error.code, "note_store_error");
+      assert.match(body.error.message, /note store/i);
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("unknown routes and wrong methods return JSON errors", async () => {
