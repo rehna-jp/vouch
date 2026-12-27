@@ -5,9 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "demo": "vite --host 127.0.0.1 --port 5173 --open",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "tsx --test src/lib/*.test.ts"
+    "test": "tsx --test src/lib/*.test.ts",
+    "flow:live": "tsx scripts/live-flow.ts"
   },
   "dependencies": {
     "@fontsource-variable/space-grotesk": "^5.2.8",

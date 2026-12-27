@@ -196,7 +196,15 @@ async function runAction<T>(
     throw mapActionError(error, actionName);
   }
 
-  if (assembled.isReadCall) {
+  // Simulation is lazy in the SDK: reading `isReadCall` triggers it, and a
+  // contract error surfaces here (before any wallet prompt or submission).
+  let isReadCall: boolean;
+  try {
+    isReadCall = assembled.isReadCall;
+  } catch (error) {
+    throw mapActionError(error, actionName);
+  }
+  if (isReadCall) {
     throw new ActionError(
       "The network treated this as a read-only call, so nothing was submitted. Refresh and try again.",
     );
