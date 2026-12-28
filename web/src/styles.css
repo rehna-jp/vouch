@@ -111,6 +111,18 @@ code {
   margin-inline: auto;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* Mobile-first: single column base styles; wider layouts are added below. */
 
 .skip-link {
@@ -1443,30 +1455,11 @@ main:focus {
   cursor: pointer;
 }
 
-.inline-alert {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.4rem 0.75rem;
-  margin-top: 0.75rem;
-  padding: 0.6rem 0.8rem;
-  border: 1px solid #ebcaca;
-  border-radius: 12px;
-  background: var(--danger-soft);
-  color: var(--danger-text);
-  font-size: 0.86rem;
-  font-weight: 600;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
+/* --- Header: wallet button + dropdown + primary nav ------------------ */
 
-.inline-alert .text-button {
-  color: var(--danger-text);
-  min-height: 36px;
+.wallet-menu {
+  position: relative;
 }
-
-/* --- Header: wallet chip + primary nav ------------------------------- */
 
 .wallet-chip {
   display: inline-flex;
@@ -1485,7 +1478,8 @@ main:focus {
   cursor: pointer;
 }
 
-.wallet-chip:hover {
+.wallet-chip:hover,
+.wallet-chip[aria-expanded="true"] {
   border-color: var(--primary);
 }
 
@@ -1495,6 +1489,156 @@ main:focus {
   border-radius: 50%;
   background: var(--primary);
   box-shadow: 0 0 0 3px rgba(15, 92, 70, 0.14);
+}
+
+.wallet-dropdown {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 60;
+  display: grid;
+  gap: 0.65rem;
+  width: min(20rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 5rem);
+  overflow-y: auto;
+  padding: 0.85rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: 0 18px 38px -18px rgba(10, 44, 34, 0.35);
+  color: var(--ink);
+  text-align: left;
+}
+
+.wallet-menu-address-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.wallet-menu-address {
+  min-width: 0;
+  flex: 1;
+  padding-top: 0.35rem;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.wallet-copy-button {
+  display: inline-flex;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--primary);
+  cursor: pointer;
+}
+
+.wallet-copy-button:hover {
+  border-color: var(--primary);
+  background: #fafdfc;
+}
+
+.wallet-copy-icon {
+  display: block;
+}
+
+.wallet-menu-balances {
+  display: grid;
+  margin: 0;
+}
+
+.wallet-menu-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.wallet-menu-row:first-child {
+  padding-top: 0;
+}
+
+.wallet-menu-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.wallet-menu-row dt {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.wallet-menu-row dd {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-heading);
+  font-size: 0.95rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.wallet-menu-actions {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.wallet-menu-action {
+  display: inline-flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--primary);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.wallet-menu-action:hover {
+  border-color: var(--primary);
+  background: #fafdfc;
+}
+
+.wallet-menu-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.wallet-menu-action-danger {
+  color: var(--danger-text);
+}
+
+.wallet-menu-action-danger:hover {
+  border-color: var(--danger-text);
+  background: var(--danger-soft);
 }
 
 .header-actions .network-pill {
@@ -1537,130 +1681,62 @@ main:focus {
   color: var(--primary);
 }
 
-/* --- Wallet status banner -------------------------------------------- */
+/* --- Inline wallet notices (only when something needs fixing) -------- */
 
-.wallet-wrap {
-  padding-top: 1rem;
+.wallet-notice-wrap {
+  display: grid;
+  gap: 0.55rem;
+  padding-top: 0.7rem;
 }
 
-.wallet-banner {
-  padding: 0.9rem 1rem;
-  border: 1px solid var(--border);
-  border-radius: 18px;
-  background: var(--card);
-  box-shadow: 0 10px 28px -24px rgba(10, 44, 34, 0.35);
-}
-
-.wallet-ready {
-  border-color: #c7e3d6;
-  background: #f3faf7;
-}
-
-.wallet-warning {
-  border-color: #f0d39f;
-  background: var(--warning-soft);
-}
-
-.wallet-warning .wallet-info p,
-.wallet-warning .wallet-info p code {
-  color: var(--warning-text);
-}
-
-.wallet-warning .wallet-info strong {
-  color: var(--ink);
-}
-
-.wallet-error {
-  border-color: #ebcaca;
-  background: var(--danger-soft);
-}
-
-.wallet-error .wallet-info p {
-  color: var(--danger-text);
-}
-
-.wallet-row {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.wallet-info {
-  display: flex;
-  min-width: 0;
-  align-items: flex-start;
-  gap: 0.65rem;
-}
-
-.wallet-info > div {
-  min-width: 0;
-}
-
-.wallet-info strong {
-  display: block;
-  font-family: var(--font-heading);
-  font-size: 1rem;
-  letter-spacing: -0.015em;
-  line-height: 1.25;
-}
-
-.wallet-info p {
-  margin: 0.25rem 0 0;
-  color: var(--muted);
-  font-size: 0.84rem;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.wallet-info p code {
-  padding: 1px 5px;
-  border-radius: 6px;
-  background: rgba(15, 92, 70, 0.08);
-  color: var(--ink);
-  font-size: 0.78rem;
-}
-
-.wallet-dot {
-  width: 10px;
-  height: 10px;
-  flex: none;
-  margin-top: 0.35rem;
-  border-radius: 50%;
-  background: var(--muted);
-}
-
-.wallet-dot-ready {
-  background: var(--primary);
-  box-shadow: 0 0 0 4px rgba(15, 92, 70, 0.14);
-}
-
-.wallet-dot-warn {
-  background: var(--accent);
-  box-shadow: 0 0 0 4px rgba(242, 169, 59, 0.25);
-}
-
-.wallet-dot-error {
-  background: var(--danger-text);
-  box-shadow: 0 0 0 4px rgba(127, 34, 34, 0.12);
-}
-
-.wallet-controls {
+.wallet-notice {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  justify-content: space-between;
+  gap: 0.5rem 0.85rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid #f0d39f;
+  border-radius: 12px;
+  background: var(--warning-soft);
+  color: var(--ink);
+  font-size: 0.88rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
-.wallet-controls .button {
-  flex: 1 1 auto;
+.wallet-notice-error {
+  border-color: #ebcaca;
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
 
-.wallet-banner .spinner {
-  margin-top: 0.2rem;
+.wallet-notice-copy {
+  min-width: 0;
+  flex: 1 1 15rem;
+  margin: 0;
 }
 
-.wallet-banner .action-feedback {
-  margin-top: 0.85rem;
+.wallet-notice-copy strong {
+  font-family: var(--font-heading);
+  font-size: 0.9rem;
+  letter-spacing: -0.01em;
+}
+
+.wallet-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.wallet-notice .text-button {
+  min-height: 36px;
+  color: inherit;
+}
+
+.wallet-notice-wrap > .action-feedback {
+  margin-top: 0;
 }
 
 /* --- Spinner + action feedback --------------------------------------- */
@@ -3012,22 +3088,6 @@ main:focus {
   .page-section {
     padding-top: 2rem;
     padding-bottom: 3rem;
-  }
-
-  .wallet-row {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1.25rem;
-  }
-
-  .wallet-controls {
-    flex: none;
-    justify-content: flex-end;
-  }
-
-  .wallet-controls .button {
-    flex: 0 0 auto;
   }
 
   .facts-grid.compact-facts {

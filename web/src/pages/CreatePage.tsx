@@ -108,9 +108,10 @@ function CreateBody() {
           Connect a testnet wallet to record a debt
         </h2>
         <p>
-          You sign the debt from your own wallet as the seller. The wallet bar
-          above shows your testnet XLM and USDC balances and points you to
-          Friendbot if the account still needs funding.
+          You sign the debt from your own wallet as the seller. The wallet
+          button at the top right opens your testnet XLM and USDC balances; if
+          the account still needs funding or a USDC trustline, an inline notice
+          shows what to do.
         </p>
         <div className="button-row">
           <button

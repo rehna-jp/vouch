@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAction } from "../hooks/useAction";
 import { useWallet } from "../hooks/WalletProvider";
 import { addUsdcTrustline, friendbotUrl } from "../lib/account";
+import { copyText } from "../lib/clipboard";
 import { NETWORK, formatUsdExact, shortAddress } from "../lib/contract";
 import type { Route } from "../lib/routes";
 import { ActionFeedback } from "./ActionFeedback";
@@ -15,36 +16,247 @@ function formatXlm(value: string): string {
   });
 }
 
-function HeaderWallet() {
-  const { address, connecting, connect } = useWallet();
+type CopyState = "idle" | "copied" | "failed";
 
-  if (address) {
+function CopyIcon() {
+  return (
+    <svg
+      className="wallet-copy-icon"
+      viewBox="0 0 24 24"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg
+      className="wallet-copy-icon"
+      viewBox="0 0 24 24"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
+function WalletAddress({ address }: { address: string }) {
+  const [state, setState] = useState<CopyState>("idle");
+  const timer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  const handleCopy = async () => {
+    const copied = await copyText(address);
+    setState(copied ? "copied" : "failed");
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setState("idle"), 2200);
+  };
+
+  const label =
+    state === "copied"
+      ? "Address copied"
+      : state === "failed"
+        ? "Copy address failed"
+        : "Copy wallet address";
+
+  return (
+    <>
+      <code className="wallet-menu-address" title={address}>
+        {address}
+      </code>
+      <button
+        type="button"
+        className="wallet-copy-button"
+        onClick={() => void handleCopy()}
+        aria-label={label}
+        title={label}
+      >
+        {state === "copied" ? <CheckIcon /> : <CopyIcon />}
+      </button>
+      <span className="sr-only" aria-live="polite">
+        {state === "copied"
+          ? "Address copied"
+          : state === "failed"
+            ? "Copy failed"
+            : ""}
+      </span>
+    </>
+  );
+}
+
+function HeaderWallet() {
+  const {
+    address,
+    connecting,
+    connect,
+    disconnect,
+    account,
+    accountLoading,
+    accountError,
+    refreshAccount,
+  } = useWallet();
+  const [open, setOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!address) setOpen(false);
+  }, [address]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocumentClick = (event: MouseEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Node &&
+        menuRef.current &&
+        !menuRef.current.contains(target)
+      ) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("click", onDocumentClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("click", onDocumentClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshAccount();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  if (!address) {
     return (
       <button
         type="button"
-        className="wallet-chip"
-        title={`${address} — open wallet status below`}
-        onClick={() =>
-          document
-            .getElementById("wallet")
-            ?.scrollIntoView({ block: "start" })
-        }
+        className="button button-primary button-compact"
+        onClick={() => void connect()}
+        disabled={connecting}
       >
-        <span className="wallet-chip-dot" aria-hidden="true" />
-        {shortAddress(address)}
+        {connecting ? "Connecting…" : "Connect"}
       </button>
     );
   }
 
   return (
-    <button
-      type="button"
-      className="button button-primary button-compact"
-      onClick={() => void connect()}
-      disabled={connecting}
-    >
-      {connecting ? "Connecting…" : "Connect"}
-    </button>
+    <div className="wallet-menu" ref={menuRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="wallet-chip"
+        title="Open wallet menu"
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-controls="wallet-menu"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="wallet-chip-dot" aria-hidden="true" />
+        {shortAddress(address)}
+      </button>
+      {open ? (
+        <div
+          id="wallet-menu"
+          className="wallet-dropdown"
+          aria-label="Wallet menu"
+        >
+          <div className="wallet-menu-address-row">
+            <WalletAddress address={address} />
+          </div>
+          <dl
+            className="wallet-menu-balances"
+            aria-label="Wallet balances"
+            aria-busy={accountLoading || undefined}
+          >
+            <div className="wallet-menu-row">
+              <dt>USDC</dt>
+              <dd>
+                {account
+                  ? formatUsdExact(account.usdcBalance)
+                  : accountError
+                    ? "Unavailable"
+                    : "Checking"}
+              </dd>
+            </div>
+            <div className="wallet-menu-row">
+              <dt>XLM</dt>
+              <dd>
+                {account
+                  ? formatXlm(account.xlmBalance)
+                  : accountError
+                    ? "Unavailable"
+                    : "Checking"}
+              </dd>
+            </div>
+          </dl>
+          <div className="wallet-menu-actions">
+            <button
+              type="button"
+              className="wallet-menu-action"
+              onClick={() => void handleRefresh()}
+              disabled={refreshing || accountLoading}
+            >
+              {refreshing || accountLoading ? "Refreshing…" : "Refresh"}
+            </button>
+            <a
+              className="wallet-menu-action"
+              href={NETWORK.usdcFaucet}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => setOpen(false)}
+            >
+              Get testnet USDC <span aria-hidden="true">↗</span>
+            </a>
+            <button
+              type="button"
+              className="wallet-menu-action wallet-menu-action-danger"
+              onClick={() => {
+                setOpen(false);
+                void disconnect();
+              }}
+            >
+              Disconnect
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -93,24 +305,19 @@ export function Header({ route }: { route: Route }) {
   );
 }
 
-type BannerTone = "neutral" | "ready" | "warning" | "error";
-
 /**
- * Global wallet status bar. Reads the real Horizon account: funded?,
- * USDC trustline?, USDC/XLM balance. Missing trustline is fixed with a
- * classic signed `changeTrust` transaction and a link to its real tx hash.
+ * Shows an inline notice only when the connected wallet needs attention:
+ * funding, a USDC trustline, or an account/connection error. Ready wallets
+ * render nothing here; their balances live in the header dropdown.
  */
-export function WalletBanner() {
+export function WalletNotice() {
   const wallet = useWallet();
   const trustlineAction = useAction();
   const [refreshing, setRefreshing] = useState(false);
   const {
     address,
-    connecting,
     connectError,
     dismissConnectError,
-    connect,
-    disconnect,
     account,
     accountLoading,
     accountError,
@@ -146,248 +353,130 @@ export function WalletBanner() {
     );
   };
 
-  let tone: BannerTone = "neutral";
-  let body: ReactNode;
-
   if (!address) {
-    body = (
-      <div className="wallet-row">
-        <div className="wallet-info">
-          <span className="wallet-dot" aria-hidden="true" />
-          <div>
-            <strong>Read-only preview</strong>
-            <p>
-              Connect a Stellar testnet wallet to record a debt, accept, pay,
-              vouch or claim. Nothing is signed without your approval in the
-              wallet.
-            </p>
-          </div>
-        </div>
-        <div className="wallet-controls">
+    if (!connectError) return null;
+    return (
+      <div className="container wallet-notice-wrap">
+        <div className="wallet-notice wallet-notice-error" role="alert">
+          <p className="wallet-notice-copy">{connectError}</p>
           <button
             type="button"
-            className="button button-primary button-compact"
-            onClick={() => void connect()}
-            disabled={connecting}
+            className="text-button"
+            onClick={dismissConnectError}
           >
-            {connecting ? "Opening wallet picker…" : "Connect wallet"}
-          </button>
-        </div>
-      </div>
-    );
-  } else if (accountError) {
-    tone = "error";
-    body = (
-      <div className="wallet-row">
-        <div className="wallet-info">
-          <span className="wallet-dot wallet-dot-error" aria-hidden="true" />
-          <div>
-            <strong>Couldn&apos;t check this wallet on testnet</strong>
-            <p>{accountError}</p>
-          </div>
-        </div>
-        <div className="wallet-controls">
-          <button
-            type="button"
-            className="button button-primary button-compact"
-            onClick={() => void handleRefresh()}
-            disabled={refreshing}
-          >
-            {refreshing ? "Checking…" : "Retry"}
-          </button>
-          <button
-            type="button"
-            className="button button-secondary button-compact"
-            onClick={() => void disconnect()}
-          >
-            Disconnect
-          </button>
-        </div>
-      </div>
-    );
-  } else if (!account) {
-    body = (
-      <div className="wallet-row">
-        <div className="wallet-info">
-          <span className="spinner" aria-hidden="true" />
-          <div>
-            <strong>Checking wallet on testnet…</strong>
-            <p>
-              <code title={address}>{shortAddress(address)}</code> — reading
-              XLM and USDC balances from Horizon.
-            </p>
-          </div>
-        </div>
-        <div className="wallet-controls">
-          <button
-            type="button"
-            className="button button-secondary button-compact"
-            onClick={() => void disconnect()}
-          >
-            Disconnect
-          </button>
-        </div>
-      </div>
-    );
-  } else if (!account.funded) {
-    tone = "warning";
-    body = (
-      <div className="wallet-row">
-        <div className="wallet-info">
-          <span className="wallet-dot wallet-dot-warn" aria-hidden="true" />
-          <div>
-            <strong>This wallet isn&apos;t funded on testnet yet</strong>
-            <p>
-              <code title={address}>{shortAddress(address)}</code> needs free
-              testnet XLM for network fees. Open Friendbot to fund it, then
-              press Refresh.
-            </p>
-          </div>
-        </div>
-        <div className="wallet-controls">
-          <a
-            className="button button-primary button-compact"
-            href={friendbotUrl(address)}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Open Friendbot ↗
-          </a>
-          <button
-            type="button"
-            className="button button-secondary button-compact"
-            onClick={() => void handleRefresh()}
-            disabled={refreshing}
-          >
-            {refreshing ? "Checking…" : "Refresh"}
-          </button>
-          <button
-            type="button"
-            className="button button-secondary button-compact"
-            onClick={() => void disconnect()}
-          >
-            Disconnect
-          </button>
-        </div>
-      </div>
-    );
-  } else if (!account.hasTrustline) {
-    tone = "warning";
-    body = (
-      <div className="wallet-row">
-        <div className="wallet-info">
-          <span className="wallet-dot wallet-dot-warn" aria-hidden="true" />
-          <div>
-            <strong>Add a USDC trustline to use this wallet</strong>
-            <p>
-              <code title={address}>{shortAddress(address)}</code> has no USDC
-              trustline yet, so it can&apos;t hold testnet USDC to pay, vouch or
-              receive a claim. Adding one is a one-time classic Stellar
-              transaction (small XLM fee). Accepting, rejecting and cash records
-              work without it.
-            </p>
-          </div>
-        </div>
-        <div className="wallet-controls">
-          <button
-            type="button"
-            className="button button-primary button-compact"
-            onClick={() => void handleAddTrustline(address)}
-            disabled={trustlineAction.pending}
-          >
-            {trustlineAction.pending ? "Adding trustline…" : "Add USDC trustline"}
-          </button>
-          <button
-            type="button"
-            className="button button-secondary button-compact"
-            onClick={() => void handleRefresh()}
-            disabled={refreshing || trustlineAction.pending}
-          >
-            {refreshing ? "Checking…" : "Refresh"}
-          </button>
-          <button
-            type="button"
-            className="button button-secondary button-compact"
-            onClick={() => void disconnect()}
-            disabled={trustlineAction.pending}
-          >
-            Disconnect
-          </button>
-        </div>
-      </div>
-    );
-  } else {
-    tone = "ready";
-    body = (
-      <div className="wallet-row">
-        <div className="wallet-info">
-          <span className="wallet-dot wallet-dot-ready" aria-hidden="true" />
-          <div>
-            <strong>Wallet ready on testnet</strong>
-            <p>
-              <code title={address}>{shortAddress(address)}</code> · USDC{" "}
-              <strong>{formatUsdExact(account.usdcBalance)}</strong> · XLM{" "}
-              {formatXlm(account.xlmBalance)}
-            </p>
-          </div>
-        </div>
-        <div className="wallet-controls">
-          <button
-            type="button"
-            className="button button-secondary button-compact"
-            onClick={() => void handleRefresh()}
-            disabled={refreshing || accountLoading}
-          >
-            {refreshing || accountLoading ? "Refreshing…" : "Refresh"}
-          </button>
-          <a
-            className="button button-secondary button-compact"
-            href={NETWORK.usdcFaucet}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Get testnet USDC ↗
-          </a>
-          <button
-            type="button"
-            className="button button-secondary button-compact"
-            onClick={() => void disconnect()}
-          >
-            Disconnect
+            Dismiss
           </button>
         </div>
       </div>
     );
   }
 
+  const needsFunds = Boolean(account && !account.funded);
+  const needsTrustline = Boolean(
+    account && account.funded && !account.hasTrustline,
+  );
+  const hasNotice = Boolean(
+    connectError ||
+      accountError ||
+      needsFunds ||
+      needsTrustline ||
+      trustlineAction.feedback,
+  );
+
+  if (!hasNotice) return null;
+
   return (
-    <div className="container wallet-wrap">
-      <section
-        id="wallet"
-        className={`wallet-banner wallet-${tone}`}
-        aria-label="Wallet status"
-      >
-        {body}
-        {connectError ? (
-          <div className="inline-alert" role="alert">
-            <span>{connectError}</span>
+    <div className="container wallet-notice-wrap">
+      {connectError ? (
+        <div className="wallet-notice wallet-notice-error" role="alert">
+          <p className="wallet-notice-copy">{connectError}</p>
+          <button
+            type="button"
+            className="text-button"
+            onClick={dismissConnectError}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {accountError ? (
+        <div className="wallet-notice wallet-notice-error" role="alert">
+          <p className="wallet-notice-copy">
+            <strong>Couldn&apos;t check this wallet on testnet.</strong>{" "}
+            {accountError}
+          </p>
+          <div className="wallet-notice-actions">
             <button
               type="button"
-              className="text-button"
-              onClick={dismissConnectError}
+              className="button button-primary button-compact"
+              onClick={() => void handleRefresh()}
+              disabled={refreshing}
             >
-              Dismiss
+              {refreshing ? "Checking…" : "Retry"}
             </button>
           </div>
-        ) : null}
-        {address ? (
-          <ActionFeedback
-            feedback={trustlineAction.feedback}
-            onDismiss={trustlineAction.reset}
-            canDismiss={!trustlineAction.pending}
-          />
-        ) : null}
-      </section>
+        </div>
+      ) : null}
+
+      {needsFunds ? (
+        <div className="wallet-notice wallet-notice-warning" role="status">
+          <p className="wallet-notice-copy">
+            <strong>This wallet isn&apos;t funded on testnet yet.</strong> It
+            needs free testnet XLM for network fees. Open Friendbot to fund it,
+            then refresh.
+          </p>
+          <div className="wallet-notice-actions">
+            <a
+              className="button button-primary button-compact"
+              href={friendbotUrl(address)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open Friendbot ↗
+            </a>
+            <button
+              type="button"
+              className="button button-secondary button-compact"
+              onClick={() => void handleRefresh()}
+              disabled={refreshing || accountLoading}
+            >
+              {refreshing ? "Checking…" : "Refresh"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {needsTrustline ? (
+        <div className="wallet-notice wallet-notice-warning" role="status">
+          <p className="wallet-notice-copy">
+            <strong>Add a USDC trustline to use this wallet.</strong> It
+            can&apos;t hold testnet USDC to pay, vouch or receive a claim until
+            you add one (a one-time classic Stellar transaction with a small
+            XLM fee). Accepting, rejecting and cash records work without it.
+          </p>
+          <div className="wallet-notice-actions">
+            <button
+              type="button"
+              className="button button-primary button-compact"
+              onClick={() => void handleAddTrustline(address)}
+              disabled={trustlineAction.pending}
+            >
+              {trustlineAction.pending
+                ? "Adding trustline…"
+                : "Add USDC trustline"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {trustlineAction.feedback ? (
+        <ActionFeedback
+          feedback={trustlineAction.feedback}
+          onDismiss={trustlineAction.reset}
+          canDismiss={!trustlineAction.pending}
+        />
+      ) : null}
     </div>
   );
 }

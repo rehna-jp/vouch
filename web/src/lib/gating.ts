@@ -23,7 +23,7 @@ export function walletGate(
   }
   if (!account) {
     if (accountError) {
-      return "Could not check this wallet on testnet. Use Refresh in the wallet bar above and try again.";
+      return "Could not check this wallet on testnet. Use Refresh in the wallet menu at the top right and try again.";
     }
     if (accountLoading) {
       return "Checking this wallet on testnet…";
@@ -31,10 +31,10 @@ export function walletGate(
     return "Checking this wallet on testnet…";
   }
   if (!account.funded) {
-    return "This wallet is not funded on testnet yet. Add testnet XLM with Friendbot in the wallet bar above.";
+    return "This wallet is not funded on testnet yet. Add testnet XLM with Friendbot from the notice above.";
   }
   if (options.needsTrustline && !account.hasTrustline) {
-    return "Add a USDC trustline in the wallet bar above first — this action moves USDC.";
+    return "Add a USDC trustline from the notice above first — this action moves USDC.";
   }
   return null;
 }

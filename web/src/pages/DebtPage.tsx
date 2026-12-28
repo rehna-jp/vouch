@@ -295,7 +295,7 @@ function DebtDetail({
     }
     if (account && amount > account.usdcBalance) {
       setPayError(
-        `Your wallet holds ${formatUsdExact(account.usdcBalance)} USDC, but this payment needs ${formatUsdExact(amount)}. Top up testnet USDC with Circle's faucet (wallet bar) or pay a smaller amount.`,
+        `Your wallet holds ${formatUsdExact(account.usdcBalance)} USDC, but this payment needs ${formatUsdExact(amount)}. Top up testnet USDC with Circle's faucet (in the top-right wallet menu) or pay a smaller amount.`,
       );
       return;
     }
@@ -427,7 +427,7 @@ function DebtDetail({
     }
     if (account && amount > account.usdcBalance) {
       setVouchError(
-        `Your wallet holds ${formatUsdExact(account.usdcBalance)} USDC, but this vouch needs ${formatUsdExact(amount)}. Top up testnet USDC with Circle's faucet (wallet bar) or vouch a smaller amount.`,
+        `Your wallet holds ${formatUsdExact(account.usdcBalance)} USDC, but this vouch needs ${formatUsdExact(amount)}. Top up testnet USDC with Circle's faucet (in the top-right wallet menu) or vouch a smaller amount.`,
       );
       return;
     }

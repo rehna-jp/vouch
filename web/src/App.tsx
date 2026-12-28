@@ -1,5 +1,5 @@
 import { useEffect, type MouseEvent } from "react";
-import { Footer, Header, WalletBanner } from "./components/Layout";
+import { Footer, Header, WalletNotice } from "./components/Layout";
 import { useHashRoute, routeKey } from "./hooks/useHashRoute";
 import { WalletProvider } from "./hooks/WalletProvider";
 import { shortAddress } from "./lib/contract";
@@ -74,7 +74,7 @@ function Shell() {
         Skip to content
       </a>
       <Header route={route} />
-      <WalletBanner />
+      <WalletNotice />
       <main id="main" tabIndex={-1}>
         {pageFor(route)}
       </main>

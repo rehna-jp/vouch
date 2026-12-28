@@ -220,9 +220,10 @@ export function HomePage() {
                 <h3>Prepare test wallets</h3>
                 <p>
                   Use separate testnet accounts for the seller, buyer and three
-                  friends. The wallet bar above shows XLM and USDC balances and
-                  can add a missing USDC trustline. Fund XLM with Friendbot and
-                  get testnet USDC from Circle&apos;s faucet.
+                  friends. The top-right wallet menu shows XLM and USDC
+                  balances, and an inline notice can add a missing USDC
+                  trustline. Fund XLM with Friendbot and get testnet USDC from
+                  Circle&apos;s faucet.
                 </p>
               </div>
             </li>
