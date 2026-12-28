@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { xdr } from "@stellar/stellar-sdk";
 import {
   buyerPaid,
   contractErrorFromMessage,
@@ -7,10 +8,15 @@ import {
   formatUsd,
   formatUsdExact,
   parseContractErrorCode,
+  parseDiagnosticContractErrorCode,
   parseUsdcInput,
   type Debt,
 } from "./contract";
-import { validateCreateDebt, validatePositiveAmount } from "./actions";
+import {
+  describeOnChainFailure,
+  validateCreateDebt,
+  validatePositiveAmount,
+} from "./actions";
 
 test("USDC input parsing enforces 7 decimals and positive amounts", () => {
   assert.equal(parseUsdcInput("1"), 10_000_000n);
@@ -43,6 +49,37 @@ test("contract error codes are parsed and described", () => {
   assert.match(described.text, /claim window is not open/i);
   assert.match(contractErrorFromMessage("Error(Contract, #4)", "read").text, /does not exist/i);
   assert.equal(parseContractErrorCode("plain failure"), null);
+});
+
+test("failed on-chain transactions surface the contract error, not an SDK TypeError", () => {
+  const diagnosticEvents = [
+    {
+      event: {
+        body: {
+          v0: {
+            topics: [
+              xdr.ScVal.scvSymbol("error"),
+              xdr.ScVal.scvError(xdr.ScError.sceContract(19)),
+            ],
+          },
+        },
+      },
+    },
+  ];
+  assert.equal(parseDiagnosticContractErrorCode(diagnosticEvents), 19);
+  assert.equal(parseDiagnosticContractErrorCode([]), null);
+  assert.equal(parseDiagnosticContractErrorCode("not-an-array"), null);
+
+  const hash =
+    "f42b5890c44d6124286342261639613d67a3216351958946565614410b65cd4f";
+  const failure = describeOnChainFailure("vouch", hash, diagnosticEvents);
+  assert.equal(failure.message, "Friends can only vouch before the due time.");
+  assert.equal(failure.hash, hash);
+  assert.match(failure.detail ?? "", /Error\(Contract, #19\)/);
+
+  const generic = describeOnChainFailure("vouch", hash, []);
+  assert.match(generic.message, /failed on-chain/i);
+  assert.equal(generic.hash, hash);
 });
 
 test("duration formatting reads naturally for demo countdowns", () => {

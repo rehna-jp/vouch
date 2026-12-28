@@ -1,4 +1,4 @@
-import { Networks, rpc } from "@stellar/stellar-sdk";
+import { Networks, rpc, scValToNative } from "@stellar/stellar-sdk";
 
 /** Live Layer 2 group-guarantee deployment on Stellar testnet. */
 export const NETWORK = {
@@ -141,6 +141,41 @@ export const CONTRACT_ERROR_MESSAGES: Record<number, string> = {
 export function parseContractErrorCode(message: string): number | null {
   const match = /Error\(Contract,\s*#(\d+)\)/.exec(message);
   return match ? Number(match[1]) : null;
+}
+
+/**
+ * Reads a contract `Error` code from the Soroban diagnostic events on a failed
+ * `getTransaction` response. On-chain failures encode `invoke_host_function:
+ * trapped` in `resultXdr`; the real contract error lives in a diagnostic event
+ * topic such as `error` -> `contract: 19`.
+ */
+export function parseDiagnosticContractErrorCode(events: unknown): number | null {
+  if (!Array.isArray(events)) return null;
+  for (const entry of events) {
+    const topics = (
+      entry as {
+        event?: { body?: { v0?: { topics?: unknown[] } } };
+      } | null
+    )?.event?.body?.v0?.topics;
+    if (!Array.isArray(topics)) continue;
+    for (const topic of topics) {
+      let native: unknown;
+      try {
+        native = scValToNative(topic as Parameters<typeof scValToNative>[0]);
+      } catch {
+        continue;
+      }
+      if (
+        native !== null &&
+        typeof native === "object" &&
+        (native as { type?: unknown }).type === "contract" &&
+        typeof (native as { code?: unknown }).code === "number"
+      ) {
+        return (native as { code: number }).code;
+      }
+    }
+  }
+  return null;
 }
 
 export function contractErrorFromMessage(

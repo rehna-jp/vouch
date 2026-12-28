@@ -5,6 +5,7 @@ import {
   formatUsdExact,
   getRpcServer,
   parseContractErrorCode,
+  parseDiagnosticContractErrorCode,
   unwrapResult,
 } from "./contract";
 import { ActionError, describeWalletError, messageOf } from "./errors";
@@ -120,24 +121,63 @@ const FORWARDER_ERROR_MESSAGES: Record<number, string> = {
   7314: "The forwarder did not mint any USDC (the amount may be zero after fees).",
 };
 
+function mapKnownContractError(
+  code: number,
+  actionName: string,
+  detail: string,
+): ActionError | null {
+  if (actionName === "mint_and_forward") {
+    const forwarderMapped = FORWARDER_ERROR_MESSAGES[code];
+    if (forwarderMapped) return new ActionError(forwarderMapped, { detail });
+    if (code >= 6000 && code <= 6013) {
+      return new ActionError(
+        `Circle's attestation was rejected by Stellar (error #${code}). Refresh Circle's status and try again; nothing was minted by this attempt.`,
+        { detail },
+      );
+    }
+  }
+  const mapped = CONTRACT_ERROR_MESSAGES[code];
+  if (mapped) return new ActionError(mapped, { detail });
+  return null;
+}
+
+/**
+ * Turns an on-chain failed transaction (status FAILED from RPC) into a clear
+ * ActionError. Soroban keeps the real contract error in diagnostic events, so
+ * mapping it here avoids surfacing the SDK's raw "reading 'type'" TypeError.
+ */
+export function describeOnChainFailure(
+  actionName: string,
+  hash: string,
+  diagnosticEvents: unknown,
+): ActionError {
+  const code = parseDiagnosticContractErrorCode(diagnosticEvents);
+  const detail =
+    code !== null
+      ? `Transaction ${hash} failed on-chain: Error(Contract, #${code})`
+      : `Transaction ${hash} failed on-chain (status FAILED).`;
+  const failure =
+    (code !== null ? mapKnownContractError(code, actionName, detail) : null) ??
+    (code !== null
+      ? new ActionError(`The contract rejected this action (error #${code}).`, {
+          detail,
+        })
+      : new ActionError(
+          "The transaction failed on-chain, so its contract changes were rolled back. Only the XLM network fee was charged.",
+          { detail },
+        ));
+  if (hash) failure.hash = hash;
+  return failure;
+}
+
 function mapActionError(error: unknown, actionName: string): ActionError {
   if (error instanceof ActionError) return error;
   const message = messageOf(error);
   const code = parseContractErrorCode(message);
 
   if (code !== null) {
-    if (actionName === "mint_and_forward") {
-      const forwarderMapped = FORWARDER_ERROR_MESSAGES[code];
-      if (forwarderMapped) return new ActionError(forwarderMapped, { detail: message });
-      if (code >= 6000 && code <= 6013) {
-        return new ActionError(
-          `Circle's attestation was rejected by Stellar (error #${code}). Refresh Circle's status and try again; nothing was minted by this attempt.`,
-          { detail: message },
-        );
-      }
-    }
-    const mapped = CONTRACT_ERROR_MESSAGES[code];
-    if (mapped) return new ActionError(mapped, { detail: message });
+    const known = mapKnownContractError(code, actionName, message);
+    if (known) return known;
     if (actionName === "pay" || actionName === "vouch" || actionName === "claim") {
       return new ActionError(
         "The USDC transfer failed. Check that this wallet has a USDC trustline and enough testnet USDC, then try again.",
@@ -177,7 +217,7 @@ function mapActionError(error: unknown, actionName: string): ActionError {
     );
   }
   if (
-    /timed out|timeout|still ?pending|not found after|TransactionStillPending/i.test(
+    /timed out|timeout|still ?pending|not found after|TransactionStillPending|waited \d+ seconds for transaction/i.test(
       message,
     )
   ) {
@@ -275,7 +315,20 @@ async function runAction<T>(
         },
       },
     });
-    hash = sent.sendTransactionResponse?.hash ?? hash;
+    hash =
+      sent.sendTransactionResponse?.hash ?? sent.getTransactionResponse?.txHash ?? hash;
+    // A failed transaction is returned by the SDK watcher with `status:
+    // FAILED`. Reading `sent.result` in that case hits the SDK's undefined
+    // `returnValue` and throws a TypeError ("reading 'type'") instead of the
+    // contract error, so handle failure before touching the result.
+    const txResponse = sent.getTransactionResponse;
+    if (txResponse?.status === "FAILED") {
+      throw describeOnChainFailure(
+        actionName,
+        hash,
+        txResponse.diagnosticEventsXdr,
+      );
+    }
     return { hash, value: unwrapResult<T>(sent.result) };
   } catch (error) {
     const mapped = mapActionError(error, actionName);
