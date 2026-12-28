@@ -16,7 +16,8 @@
     "@stellar-wallets-kit/kit": "3.0.0-beta.2",
     "@stellar/stellar-sdk": "17.4.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "viem": "2.58.15"
   },
   "devDependencies": {
     "@types/react": "^19.2.0",

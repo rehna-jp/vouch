@@ -2574,6 +2574,399 @@ main:focus {
   margin-top: 1.25rem;
 }
 
+/* --- Layer 4: Circle CCTP cross-chain top-up ------------------------- */
+
+.topup-card .card-form {
+  gap: 1rem;
+}
+
+.topup-card code {
+  overflow-wrap: anywhere;
+}
+
+.topup-card .warning-box > div {
+  min-width: 0;
+}
+
+.topup-address-wrap {
+  margin: 0.5rem 0 0;
+  min-width: 0;
+}
+
+.topup-address {
+  display: block;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+  color: var(--ink);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.topup-check,
+.topup-ok,
+.topup-problem {
+  margin: 0.5rem 0 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 10px;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.topup-check {
+  border: 1px dashed var(--border-strong);
+  background: var(--background);
+  color: var(--muted);
+}
+
+.topup-ok {
+  border: 1px solid #c7e3d6;
+  background: var(--success-soft);
+  color: var(--success-text);
+  font-weight: 600;
+}
+
+.topup-problem {
+  border: 1px solid #f0d39f;
+  background: var(--warning-soft);
+  color: var(--warning-text);
+  font-weight: 600;
+}
+
+.topup-check-error {
+  margin-top: 0.55rem;
+  padding: 0.7rem 0.75rem;
+  border: 1px solid #ebcaca;
+  border-radius: 12px;
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.topup-wallet .topup-check-error {
+  margin-top: 0;
+}
+
+.topup-check-error p {
+  margin: 0;
+}
+
+.topup-check-error .button {
+  margin-top: 0.55rem;
+}
+
+.topup-wallet {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--background);
+}
+
+.topup-wallet-actions {
+  margin-top: 0;
+}
+
+.topup-wallet-row {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.topup-wallet-id {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.topup-mini-label {
+  color: var(--muted);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.topup-wallet-id code {
+  color: var(--ink);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.topup-network {
+  display: inline-flex;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 0.25rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.topup-network.is-ok {
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+
+.topup-network.is-wrong {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
+
+.topup-network-warning {
+  margin-top: 0;
+}
+
+.topup-error {
+  margin-top: 0;
+  overflow-wrap: anywhere;
+}
+
+.topup-error p {
+  margin: 0;
+}
+
+.topup-error-link {
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+}
+
+.topup-snapshot {
+  min-width: 0;
+}
+
+.topup-facts {
+  margin-top: 0;
+}
+
+.topup-facts > div {
+  background: var(--card);
+}
+
+.topup-fee {
+  min-width: 0;
+  padding: 0.7rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.topup-fee-line {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.topup-fee .fine-print {
+  margin-top: 0.4rem;
+}
+
+.topup-inline-error {
+  margin-top: 0.45rem;
+}
+
+.topup-progress {
+  min-width: 0;
+  padding: 0.8rem 0.85rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--background);
+}
+
+.topup-progress-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+
+.topup-progress-head .spinner {
+  margin-top: 0.2rem;
+}
+
+.topup-progress-head p {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.topup-progress-steps {
+  margin: 0.45rem 0 0;
+  color: var(--primary);
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.topup-progress-link {
+  margin: 0.35rem 0 0;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.topup-feedback {
+  margin-top: 0.9rem;
+}
+
+.topup-feedback .action-feedback {
+  margin-top: 0;
+}
+
+.topup-pending {
+  margin-top: 1.15rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.topup-subtitle {
+  font-size: 1rem;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.topup-pending > .fine-print {
+  margin-top: 0.35rem;
+}
+
+.topup-pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.topup-row {
+  min-width: 0;
+  padding: 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--background);
+}
+
+.topup-row-head {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.topup-row-amount {
+  min-width: 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.topup-row-amount span {
+  color: var(--muted);
+}
+
+.topup-stage {
+  display: inline-flex;
+  padding: 0.22rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.topup-stage-burn_submitted {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
+
+.topup-stage-burn_confirmed {
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--primary);
+}
+
+.topup-stage-attested {
+  background: var(--accent);
+  color: var(--ink);
+}
+
+.topup-stage-minted {
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+
+.topup-row-meta {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.topup-row-note {
+  margin: 0.5rem 0 0;
+  color: var(--ink);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.topup-row-error {
+  margin-top: 0.5rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid #ebcaca;
+  border-radius: 10px;
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.topup-row-error p {
+  margin: 0;
+}
+
+.topup-row .button-row {
+  margin-top: 0.65rem;
+}
+
+.topup-card .tx-link {
+  overflow-wrap: anywhere;
+}
+
+.topup-footnote {
+  margin-top: 1rem;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 480px) {
+  .topup-wallet-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .topup-network {
+    align-self: auto;
+  }
+}
+
 /* --- Wider screens ---------------------------------------------------- */
 
 @media (min-width: 360px) {

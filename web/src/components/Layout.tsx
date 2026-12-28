@@ -413,7 +413,10 @@ export function Footer() {
           through the local server: notes are unauthenticated off-chain
           metadata, not on-chain and not verified by the contract. WhatsApp
           reminders open WhatsApp with ready-written text and send nothing until
-          you press send. Cross-chain top-up (Layer 4) is not built yet.
+          you press send. Cross-chain top-up (Layer 4) uses Circle CCTP from
+          Ethereum Sepolia only; its config, live reads and expected-failure
+          checks were verified, but a full funded burn to Stellar mint has not
+          been completed end-to-end yet.
         </p>
         <div className="footer-links">
           <a

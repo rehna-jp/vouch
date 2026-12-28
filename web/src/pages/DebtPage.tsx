@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ActionFeedback } from "../components/ActionFeedback";
 import { ShareLinkBox } from "../components/CopyButton";
+import { TopUpCard } from "../components/TopUpCard";
 import {
   AddressLink,
   GuaranteeProgress,
@@ -37,6 +38,7 @@ import {
   totalLocked,
   type LiveDebt,
 } from "../lib/contract";
+import { canShowTopUp } from "../lib/cctp";
 import { walletGate, type WalletSnapshot } from "../lib/gating";
 import { fetchDebtNote, type DebtNote } from "../lib/notes";
 import {
@@ -1375,6 +1377,18 @@ function DebtDetail({
         </aside>
 
         <div className="debt-main">
+          {address && canShowTopUp(debt, address) ? (
+            <TopUpCard
+              debt={debt}
+              guarantees={guarantees}
+              viewer={address}
+              signer={signer}
+              onChanged={() => {
+                reload();
+                void refreshAccount();
+              }}
+            />
+          ) : null}
           <OffChainNoteCard state={noteResource.state} onRetry={noteResource.reload} />
 
           <section className="card action-card" aria-labelledby="guarantee-title">

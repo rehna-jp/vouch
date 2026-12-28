@@ -8,6 +8,7 @@ import {
   unwrapResult,
 } from "./contract";
 import { ActionError, describeWalletError, messageOf } from "./errors";
+import { STELLAR_CCTP, hexToBytes, isHexBytes } from "./cctp";
 import type { WalletSigner } from "./signer";
 
 export type ActionStage =
@@ -79,12 +80,62 @@ interface VouchContract {
 
 type VouchClient = contract.Client & VouchContract;
 
+/** Stellar CctpForwarder `mint_and_forward(message, attestation)` surface. */
+interface ForwarderContract {
+  mint_and_forward(
+    args: { message: Uint8Array; attestation: Uint8Array },
+    opts?: contract.MethodOptions,
+  ): Promise<contract.AssembledTransaction<contract.Ok<null>>>;
+}
+
+/** Verified error codes from the testnet forwarder and its CCTP dependencies. */
+const FORWARDER_ERROR_MESSAGES: Record<number, string> = {
+  6000: "Circle's attestation has an invalid length, so the Stellar forwarder rejected it.",
+  6001: "Circle's attestation signatures are not in the required order, so the Stellar forwarder rejected it.",
+  6002: "An attestation signer is not a current Circle attester for testnet.",
+  6003: "Circle's attestation signature could not be recovered.",
+  6004: "Circle's attestation does not meet the required signature threshold.",
+  6013: "Circle's attestation contains an invalid recovery id.",
+  6906: "The CCTP message's destinationCaller is not the Stellar forwarder, so the forwarder cannot submit it.",
+  6908: "This Circle attestation was already used to mint on Stellar. It cannot be submitted twice; check the recipient's USDC history before retrying.",
+  7105: "The Circle fee exceeded maxFee, so the transfer fell back or was rejected. Refresh the fee quote and try again.",
+  7113: "The Circle fee is greater than or equal to the burn amount. Top up a larger amount.",
+  7114: "The Circle fee exceeds the maxFee in the attestation.",
+  7116: "The requested finality threshold is not supported for this route.",
+  7118: "The burn amount was too small for Circle CCTP after fees.",
+  7300: "The CCTP hook data is too short to contain a Stellar recipient. Nothing was minted.",
+  7301: "The CCTP message was not addressed to the Stellar CctpForwarder. This app always sets the forwarder; if another tool made the burn, its recipient setup is wrong.",
+  7302: "The CCTP hook data does not contain a valid Stellar recipient, so the forwarder rejected the mint.",
+  7303: "The Stellar forwarder rejected the CCTP message format. Nothing was minted.",
+  7304: "The Stellar forwarder does not support this CCTP message version.",
+  7305: "The Stellar forwarder rejected the CCTP burn message format. Nothing was minted.",
+  7306: "The Stellar forwarder does not support this CCTP burn message version.",
+  7307: "The forward recipient in the CCTP hook data is invalid, so the forwarder rejected the mint.",
+  7308: "The Stellar forwarder is missing its MessageTransmitter configuration.",
+  7309: "The Stellar forwarder is missing its TokenMessengerMinter configuration.",
+  7310: "The Stellar forwarder is missing its expected message version.",
+  7311: "The Stellar forwarder is missing its expected burn message version.",
+  7312: "The Stellar forwarder could not resolve the local USDC token.",
+  7313: "The CCTP hook data version is not supported by the Stellar forwarder.",
+  7314: "The forwarder did not mint any USDC (the amount may be zero after fees).",
+};
+
 function mapActionError(error: unknown, actionName: string): ActionError {
   if (error instanceof ActionError) return error;
   const message = messageOf(error);
   const code = parseContractErrorCode(message);
 
   if (code !== null) {
+    if (actionName === "mint_and_forward") {
+      const forwarderMapped = FORWARDER_ERROR_MESSAGES[code];
+      if (forwarderMapped) return new ActionError(forwarderMapped, { detail: message });
+      if (code >= 6000 && code <= 6013) {
+        return new ActionError(
+          `Circle's attestation was rejected by Stellar (error #${code}). Refresh Circle's status and try again; nothing was minted by this attempt.`,
+          { detail: message },
+        );
+      }
+    }
     const mapped = CONTRACT_ERROR_MESSAGES[code];
     if (mapped) return new ActionError(mapped, { detail: message });
     if (actionName === "pay" || actionName === "vouch" || actionName === "claim") {
@@ -157,13 +208,14 @@ async function runAction<T>(
   signTransaction: WalletSigner,
   call: (client: VouchClient) => Promise<contract.AssembledTransaction<contract.Ok<T>>>,
   onProgress?: ProgressFn,
+  contractId: string = NETWORK.contractId,
 ): Promise<TxResult<T>> {
   onProgress?.({ stage: "preparing" });
 
   let client: VouchClient;
   try {
     client = await contract.Client.from<VouchContract>({
-      contractId: NETWORK.contractId,
+      contractId,
       rpcUrl: NETWORK.rpcUrl,
       server: getRpcServer(),
       networkPassphrase: NETWORK.passphrase,
@@ -400,6 +452,52 @@ export function claimGuarantee(
     signTransaction,
     (client) => client.claim({ debt_id: debtId, seller: address }),
     onProgress,
+  );
+}
+
+/**
+ * Submits Circle's raw `message` and `attestation` bytes to the Stellar
+ * CctpForwarder. Permissionless: any connected Stellar wallet pays the
+ * Soroban fee; USDC is minted and forwarded atomically to the G-account
+ * encoded in the burn's hook data. The EVM burn must already be attested.
+ */
+export function mintAndForward(
+  address: string,
+  signTransaction: WalletSigner,
+  input: { message: string; attestation: string },
+  onProgress?: ProgressFn,
+): Promise<TxResult<null>> {
+  if (!isHexBytes(input.message) || !isHexBytes(input.attestation)) {
+    return Promise.reject(
+      new ActionError(
+        "Circle's message or attestation bytes are missing or invalid. Nothing was sent to Stellar.",
+      ),
+    );
+  }
+  let message: Uint8Array;
+  let attestation: Uint8Array;
+  try {
+    message = hexToBytes(input.message);
+    attestation = hexToBytes(input.attestation);
+  } catch (error) {
+    return Promise.reject(
+      new ActionError(
+        "Circle's message or attestation bytes are invalid. Nothing was sent to Stellar.",
+        { detail: messageOf(error) },
+      ),
+    );
+  }
+  return runAction<null>(
+    "mint_and_forward",
+    address,
+    signTransaction,
+    (client) =>
+      (client as unknown as ForwarderContract).mint_and_forward({
+        message,
+        attestation,
+      }),
+    onProgress,
+    STELLAR_CCTP.forwarderId,
   );
 }
 
