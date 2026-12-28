@@ -34,6 +34,18 @@ function postParse(baseUrl: string, body: unknown): Promise<Response> {
   });
 }
 
+function postAudio(
+  baseUrl: string,
+  body: RequestInit["body"],
+  contentType = "audio/webm;codecs=opus",
+): Promise<Response> {
+  return fetch(`${baseUrl}/api/transcribe`, {
+    method: "POST",
+    headers: { "Content-Type": contentType },
+    body,
+  });
+}
+
 function okFetch(captured?: { count: number }): typeof fetch {
   return (async () => {
     if (captured) captured.count += 1;
@@ -136,6 +148,114 @@ test("POST /api/parse-debt returns a validated draft and never leaks the key", a
       assert.deepEqual(body.missing, []);
       assert.equal(body.model, DEFAULT_MODEL);
       assert.equal(captured.count, 1);
+    },
+  );
+});
+
+test("POST /api/transcribe without GROQ_API_KEY returns an honest 503 and never calls Groq", async () => {
+  const captured = { count: 0 };
+  await withServer(
+    { env: {}, fetchImpl: okFetch(captured) },
+    async (baseUrl) => {
+      const response = await postAudio(baseUrl, new Uint8Array([1, 2, 3]));
+      assert.equal(response.status, 503);
+      const body = (await response.json()) as {
+        error: { code: string; message: string };
+      };
+      assert.equal(body.error.code, "not_configured");
+      assert.match(body.error.message, /GROQ_API_KEY/);
+      assert.equal(captured.count, 0);
+    },
+  );
+});
+
+test("POST /api/transcribe forwards raw audio to Groq speech-to-text and returns only text", async () => {
+  let capturedUrl = "";
+  let capturedInit: RequestInit | undefined;
+  const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    capturedUrl = String(url);
+    capturedInit = init;
+    return new Response(JSON.stringify({ text: " Sam owes 25 USDC for lunch " }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  await withServer(
+    {
+      env: {
+        GROQ_API_KEY: "server-secret-key",
+        GROQ_TRANSCRIBE_MODEL: "whisper-large-v3",
+      },
+      fetchImpl: fakeFetch,
+    },
+    async (baseUrl) => {
+      const response = await postAudio(baseUrl, new Uint8Array([9, 8, 7, 6]));
+      assert.equal(response.status, 200);
+      const text = await response.text();
+      assert.ok(!text.includes("server-secret-key"));
+      assert.deepEqual(JSON.parse(text), {
+        text: "Sam owes 25 USDC for lunch",
+        model: "whisper-large-v3",
+      });
+    },
+  );
+
+  assert.equal(capturedUrl, "https://api.groq.com/openai/v1/audio/transcriptions");
+  const headers = new Headers(capturedInit?.headers);
+  assert.equal(headers.get("authorization"), "Bearer server-secret-key");
+  assert.ok(capturedInit?.body instanceof FormData);
+  const form = capturedInit?.body as FormData;
+  assert.equal(form.get("model"), "whisper-large-v3");
+  const file = form.get("file");
+  assert.ok(file instanceof Blob);
+  assert.equal((file as File).name, "recording.webm");
+  assert.equal(file.size, 4);
+});
+
+test("POST /api/transcribe validates method, audio type, empty body, size and upstream errors", async () => {
+  await withServer(
+    {
+      env: { GROQ_API_KEY: "server-secret-key" },
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ error: { message: "rate limited secret" } }), {
+          status: 429,
+        })) as typeof fetch,
+    },
+    async (baseUrl) => {
+      const wrongMethod = await fetch(`${baseUrl}/api/transcribe`);
+      assert.equal(wrongMethod.status, 405);
+      assert.equal(wrongMethod.headers.get("allow"), "POST");
+
+      const badType = await postAudio(baseUrl, new Uint8Array([1]), "application/json");
+      assert.equal(badType.status, 415);
+      assert.equal(
+        ((await badType.json()) as { error: { code: string } }).error.code,
+        "unsupported_media_type",
+      );
+
+      const empty = await postAudio(baseUrl, new Uint8Array());
+      assert.equal(empty.status, 400);
+      assert.equal(
+        ((await empty.json()) as { error: { code: string } }).error.code,
+        "bad_request",
+      );
+
+      const tooLarge = await postAudio(
+        baseUrl,
+        new Uint8Array(2 * 1024 * 1024 + 1),
+      );
+      assert.equal(tooLarge.status, 413);
+      assert.equal(
+        ((await tooLarge.json()) as { error: { code: string } }).error.code,
+        "payload_too_large",
+      );
+
+      const upstream = await postAudio(baseUrl, new Uint8Array([1, 2, 3]));
+      assert.equal(upstream.status, 503);
+      const upstreamText = await upstream.text();
+      assert.ok(!upstreamText.includes("secret"));
+      assert.match(upstreamText, /rate limit/);
     },
   );
 });

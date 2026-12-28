@@ -4,8 +4,13 @@ import { ShareLinkBox } from "../components/CopyButton";
 import { AddressLink } from "../components/DebtBits";
 import { useAction, type ActionFeedbackState } from "../hooks/useAction";
 import { useNowSeconds } from "../hooks/useNowSeconds";
+import {
+  useVoiceRecorder,
+  type VoiceRecorder,
+} from "../hooks/useVoiceRecorder";
 import { useWallet } from "../hooks/WalletProvider";
 import { createDebt, validateCreateDebt } from "../lib/actions";
+import { MAX_RECORDING_SECONDS, appendTranscript } from "../lib/audio";
 import { messageOf } from "../lib/errors";
 import {
   buildNoteInput,
@@ -156,6 +161,13 @@ function CreateFlow() {
   const [aiResult, setAiResult] = useState<ParseDebtResponse | null>(null);
 
   const busy = action.pending;
+  const voice = useVoiceRecorder({
+    onTranscript: (text) => {
+      setAiMessage((previous) => appendTranscript(previous, text));
+      setAiError(null);
+    },
+    disabled: busy || aiBusy,
+  });
 
   if (!address) return null;
 
@@ -166,7 +178,7 @@ function CreateFlow() {
     accountError,
   };
   const gate = walletGate(snapshot);
-  const fieldsBusy = busy || aiBusy;
+  const fieldsBusy = busy || aiBusy || voice.busy;
   const canSubmit = gate === null && !fieldsBusy;
 
   const amountPreview = parseUsdcInput(amountInput);
@@ -188,7 +200,7 @@ function CreateFlow() {
   };
 
   const handleParse = async () => {
-    if (aiBusy || busy) return;
+    if (aiBusy || busy || voice.busy) return;
     setAiError(null);
     setAiBusy(true);
     try {
@@ -216,7 +228,7 @@ function CreateFlow() {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy || aiBusy || !address) return;
+    if (busy || aiBusy || voice.busy || !address) return;
     setError(null);
 
     if (!isUsdcCurrency(currency)) {
@@ -351,12 +363,14 @@ function CreateFlow() {
         onMessageChange={(value) => {
           setAiMessage(value);
           if (aiError) setAiError(null);
+          if (voice.error) voice.clearError();
         }}
         busy={aiBusy}
         formBusy={busy}
         result={aiResult}
         error={aiError}
         onParse={() => void handleParse()}
+        voice={voice}
       />
       <form className="card action-card form-card" onSubmit={handleSubmit} noValidate>
       <p className="card-kicker">New debt</p>
@@ -610,6 +624,7 @@ function AiEntryCard({
   result,
   error,
   onParse,
+  voice,
 }: {
   message: string;
   onMessageChange: (value: string) => void;
@@ -618,7 +633,14 @@ function AiEntryCard({
   result: ParseDebtResponse | null;
   error: string | null;
   onParse: () => void;
+  voice: VoiceRecorder;
 }) {
+  const voiceLabel =
+    voice.state === "starting"
+      ? "Requesting microphone…"
+      : voice.state === "transcribing"
+        ? "Transcribing…"
+        : "Record voice message";
   return (
     <section className="card action-card ai-card" aria-labelledby="ai-entry-title">
       <p className="card-kicker">Layer 3 · AI entry (Groq)</p>
@@ -651,7 +673,11 @@ function AiEntryCard({
             Include the buyer&apos;s Stellar address (starts with G), amount,
             currency, what it is for, and the due date and time. If something
             is missing, the assistant asks for it. The message is sent to Groq
-            through the local server and is not stored by Vouch.
+            through the local server and is not stored by Vouch. You can also
+            record a voice message (up to {MAX_RECORDING_SECONDS}s): the clip is
+            sent to the local server and transcribed by Groq, and the transcript
+            is placed in this box for you to edit before pressing Fill the form
+            with AI. Nothing is parsed or recorded automatically.
           </p>
         </div>
         <div className="button-row ai-actions">
@@ -659,16 +685,50 @@ function AiEntryCard({
             type="button"
             className="button button-primary"
             onClick={onParse}
-            disabled={busy || formBusy || !message.trim()}
+            disabled={busy || formBusy || voice.busy || !message.trim()}
           >
             {busy ? "Asking Groq…" : "Fill the form with AI"}
           </button>
+          {voice.state === "recording" ? (
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={voice.stop}
+            >
+              Stop and transcribe
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={voice.start}
+              disabled={busy || formBusy || voice.state !== "idle"}
+              aria-describedby="ai-voice-status"
+            >
+              {voiceLabel}
+            </button>
+          )}
         </div>
+        <p id="ai-voice-status" className="field-hint ai-voice-status" role="status" aria-live="polite">
+          {voice.state === "recording"
+            ? `Recording… ${voice.elapsedSeconds}s / ${MAX_RECORDING_SECONDS}s. Tap Stop and transcribe when done; recording stops automatically at ${MAX_RECORDING_SECONDS}s.`
+            : voice.state === "starting"
+              ? "Waiting for microphone permission. If your browser asks, allow microphone access."
+              : voice.state === "transcribing"
+                ? "Transcribing with Groq… The transcript will appear in the message box for you to edit."
+                : `Voice input records up to ${MAX_RECORDING_SECONDS}s in your browser. The clip goes to the local server and Groq only for transcription; Vouch does not store it.`}
+        </p>
       </div>
 
       {error ? (
         <p className="field-error ai-feedback" role="alert">
           {error}
+        </p>
+      ) : null}
+
+      {voice.error ? (
+        <p className="field-error ai-feedback" role="alert">
+          {voice.error}
         </p>
       ) : null}
 

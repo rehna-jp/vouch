@@ -3210,6 +3210,11 @@ main:focus {
   margin-top: 0;
 }
 
+.ai-voice-status {
+  margin-top: -0.15rem;
+  overflow-wrap: anywhere;
+}
+
 .ai-card .field-error.ai-feedback {
   margin-top: 0.85rem;
 }

@@ -8,6 +8,12 @@ import {
   parseDebtWithGroq,
 } from "./parse.js";
 import {
+  DEFAULT_TRANSCRIBE_MODEL,
+  MAX_AUDIO_BYTES,
+  normalizeAudioContentType,
+  transcribeAudioWithGroq,
+} from "./transcribe.js";
+import {
   NoteInputError,
   NoteStoreError,
   createNoteStore,
@@ -103,6 +109,43 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
+function readBinaryBody(
+  req: IncomingMessage,
+  maxBytes: number,
+  limitLabel: string,
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on("data", (chunk: Buffer | string) => {
+      const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      size += buffer.length;
+      if (size > maxBytes) {
+        tooLarge = true;
+        return;
+      }
+      chunks.push(buffer);
+    });
+    req.on("end", () => {
+      if (tooLarge) {
+        reject(
+          new HttpError(
+            413,
+            "payload_too_large",
+            `The request body is too large (limit ${limitLabel}).`,
+          ),
+        );
+        return;
+      }
+      resolve(Buffer.concat(chunks));
+    });
+    req.on("error", () => {
+      reject(new HttpError(400, "bad_request", "Could not read the request body."));
+    });
+  });
+}
+
 function parseJsonObject(text: string): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -149,6 +192,8 @@ export function createVouchServer(options: VouchServerOptions = {}): Server {
   const clock = options.now ?? (() => new Date());
   const apiKey = (env.GROQ_API_KEY ?? "").trim();
   const model = (env.GROQ_MODEL ?? "").trim() || DEFAULT_MODEL;
+  const transcribeModel =
+    (env.GROQ_TRANSCRIBE_MODEL ?? "").trim() || DEFAULT_TRANSCRIBE_MODEL;
   const dataFile =
     options.dataFile ??
     ((env.VOUCH_DATA_FILE ?? "").trim() || DEFAULT_DATA_FILE);
@@ -174,6 +219,54 @@ export function createVouchServer(options: VouchServerOptions = {}): Server {
         aiConfigured: apiKey.length > 0,
         model,
       });
+      return;
+    }
+
+    if (path === "/api/transcribe") {
+      if (req.method !== "POST") {
+        sendJson(
+          res,
+          405,
+          { error: { code: "method_not_allowed", message: "Use POST." } },
+          { Allow: "POST" },
+        );
+        return;
+      }
+      if (apiKey.length === 0) {
+        sendError(
+          res,
+          503,
+          "not_configured",
+          "Voice transcription is not configured on the server. Add GROQ_API_KEY to server/.env and restart it, or type your message instead.",
+        );
+        return;
+      }
+
+      const format = normalizeAudioContentType(req.headers["content-type"]);
+      if (!format) {
+        throw new HttpError(
+          415,
+          "unsupported_media_type",
+          "Send the recording as raw audio (webm, ogg, mp4, m4a, mp3, wav or flac).",
+        );
+      }
+      const audio = await readBinaryBody(req, MAX_AUDIO_BYTES, "2 MiB");
+      if (audio.length === 0) {
+        throw new HttpError(
+          400,
+          "bad_request",
+          "The audio recording was empty. Record again or type your message.",
+        );
+      }
+
+      const result = await transcribeAudioWithGroq({
+        audio,
+        format,
+        apiKey,
+        model: transcribeModel,
+        fetchImpl,
+      });
+      sendJson(res, 200, result);
       return;
     }
 
