@@ -2,7 +2,7 @@
 
 A shared "pay later" book on Stellar: a seller records a debt, the buyer confirms it, pays in parts (on-chain USDC or confirmed cash) and builds a repayment history another seller can check. Up to five friends can vouch for an accepted debt by each locking part of the amount in USDC until the buyer pays.
 
-**Live static preview:** https://rehna-jp.github.io/vouch/ — production build of the web app on GitHub Pages. Live on-chain reads, wallet actions, shareable debt/history links and the Circle CCTP top-up card work directly against the testnets. The optional AI and off-chain note routes need the local Node server, so on the static preview those cards show their honest "server unavailable" error; run locally with `npm run demo` to use them.
+**Live static preview:** https://rehna-jp.github.io/vouch/ — production build of the web app on GitHub Pages. Live on-chain reads, wallet actions, shareable debt/history links and the Circle CCTP top-up card work directly against the testnets. The optional AI and off-chain note routes need the local Node server, so on the static preview those cards show an honest error because the static host has no `/api` server (HTTP 404); run locally with `npm run demo` to use them.
 
 ## Judge verification (60 seconds)
 
@@ -63,9 +63,9 @@ All transactions below are real and returned `SUCCESS` when checked with RPC `ge
 - **Testnet only; no audit.** Not a licensed lender, no mainnet deployment, no KYC/credit model, and no fiat on/off ramp.
 - **30-second grace period** on the deployed contract is a deliberate demo setting passed to the constructor (`__constructor(token, grace_period)`). The contract supports any grace period; the Rust tests use 3 days. Production should deploy with days, not seconds; there is no UI to change it without redeploying.
 - **CCTP top-up:** the burn → Circle attestation → Stellar mint is proven end-to-end with the transactions above, but it is **not** a one-click bridge into Vouch: USDC lands in the selected Stellar G account and the buyer/voucher still presses **Pay with USDC** or **Vouch with USDC** as a separate transaction. Base Sepolia is configured but hidden (not live-verified). Only Ethereum Sepolia is visible. Only injected EIP-1193 EVM wallets are supported (no WalletConnect EVM). Pending top-up records live in browser `localStorage`. A recorded run where bridged USDC is then vouched on a fresh debt is not included.
-- **AI entry / voice** needs the local server (`npm run demo`) and your own Groq key. Real browser microphone recording was not automated in tests; the live speech-to-text check posted a WAV to the same endpoint the browser calls. On the static preview, AI/notes show their server-unavailable state.
+- **AI entry / voice** needs the local server (`npm run demo`) and your own Groq key. Real browser microphone recording was not automated in tests; the live speech-to-text check posted a WAV to the same endpoint the browser calls. On the static preview, AI/notes fail honestly because there is no `/api` server.
 - **Off-chain notes** are an unauthenticated local JSON file (`server/data/notes.json`), not a shared multi-user store and not verified on-chain. Anyone who can reach the server can overwrite notes.
-- **A static GitHub Pages preview is provided, not a hosted AI server.** The Groq key is never published; AI/voice/notes need the local server.
+- **A static GitHub Pages preview is provided, not a hosted AI server.** The Groq key is never published; AI/voice/notes need the local server (on the preview those routes return an honest HTTP 404 error).
 - **Demo video:** optional and not included in the repo.
 - **Known scale limit:** `get_history` loops over one address's debts; fine for this demo, but very long histories could hit transaction footprint limits. Pagination or per-party summaries would be the next step.
 
