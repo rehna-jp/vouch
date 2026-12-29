@@ -275,7 +275,7 @@ export function Header({ route }: { route: Route }) {
         <a className="brand" href="#/" aria-label="Vouch home">
           <img
             className="brand-mark"
-            src="/vouch-mark.svg"
+            src={`${import.meta.env.BASE_URL}vouch-mark.svg`}
             alt=""
             width={38}
             height={38}
@@ -488,7 +488,7 @@ export function Footer() {
         <div className="footer-brand">
           <img
             className="brand-mark"
-            src="/vouch-mark.svg"
+            src={`${import.meta.env.BASE_URL}vouch-mark.svg`}
             alt=""
             width={32}
             height={32}
