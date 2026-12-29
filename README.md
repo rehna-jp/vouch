@@ -2,7 +2,7 @@
 
 A shared "pay later" book on Stellar: a seller records a debt, the buyer confirms it, pays in parts (on-chain USDC or confirmed cash) and builds a repayment history another seller can check. Up to five friends can vouch for an accepted debt by each locking part of the amount in USDC until the buyer pays.
 
-**Live static preview:** https://rehna-jp.github.io/vouch/ — production build of the web app on GitHub Pages. Live on-chain reads, wallet actions, shareable debt/history links and the Circle CCTP top-up card work directly against the testnets. The optional AI and off-chain note routes need a Node server, so on the static preview those cards show an honest error because the static host has no `/api` server (HTTP 404); run locally with `npm run demo`, or deploy to Vercel (configuration included — see [Host on Vercel](#host-on-vercel)) with `GROQ_API_KEY` set there to use AI entry and voice on the hosted site.
+**Live app (Vercel, AI enabled):** https://vouch-five-chi.vercel.app/ — production web app plus the `/api` serverless function on Vercel. Live on-chain reads, wallet actions, shareable debt/history links, the Circle CCTP top-up card, AI entry and voice transcription work there (`GROQ_API_KEY` is stored server-side in Vercel environment variables, never in the repo). Off-chain item/name notes return an honest HTTP 503 (`notes_unavailable`) on Vercel because there is no persistent notes database; on-chain debt data is unaffected. **Static GitHub Pages preview (no API):** https://rehna-jp.github.io/vouch/ — same web app on a static host, where AI/notes cards show an honest error (HTTP 404).
 
 ## Judge verification (60 seconds)
 
@@ -29,8 +29,8 @@ All transactions below are real and returned `SUCCESS` when checked with RPC `ge
 
 ### Verify and run it yourself
 
-1. **Read-only live pages** once the app is running (or on the static preview):
-   - `https://rehna-jp.github.io/vouch/#/debt/9` (or local `http://127.0.0.1:5173/#/debt/9`) — PaidLate after a grace claim; shows the guarantee payout separately from buyer payments.
+1. **Read-only live pages** (no wallet needed):
+   - `https://vouch-five-chi.vercel.app/#/debt/9` (or local `http://127.0.0.1:5173/#/debt/9`, or the static preview at `https://rehna-jp.github.io/vouch/#/debt/9`) — PaidLate after a grace claim; shows the guarantee payout separately from buyer payments.
    - `#/debt/1` — three-voucher claim with rounding.
    - `#/debt/4` — two vouchers refunded in full.
    - `#/history/GC2BYDONZLRCMOBQ5DLUQIIVRMXSAR4JB6Z7AKYQH75EHNTZKQXLVSA4` — public shareable repayment history for a buyer, no wallet needed.
@@ -350,11 +350,11 @@ From the repo root:
 npm test             # runs server + web unit tests
 ```
 
-The live static preview at https://rehna-jp.github.io/vouch/ is built with `npm --prefix web run build -- --base=/vouch/` and published from the `gh-pages` branch. Hash routing lets every page work from a static host; the optional `/api` routes only exist when the Node server is running (or on Vercel).
+The live app at https://vouch-five-chi.vercel.app/ is the Vercel production deployment of the repo (project `vouch`) and includes the `/api` serverless function, so AI entry and voice work there. The static preview at https://rehna-jp.github.io/vouch/ is built with `npm --prefix web run build -- --base=/vouch/` and published from the `gh-pages` branch; hash routing lets every page work from a static host, but `/api` routes only exist when the Node server is running (locally or on Vercel).
 
 ### Host on Vercel
 
-The repo includes `vercel.json` and `api/index.ts`. Vercel builds the web app from `web/` and runs the same server handler as a Node serverless function at `/api/*` (`api/index.ts` imports `server/src/app.ts`; `vercel.json` rewrites `/api/:path*` to that function). The Groq key stays server-side in Vercel environment variables and is never bundled into the web build.
+Production deployment: https://vouch-five-chi.vercel.app/ (Vercel project `vouch`; `GROQ_API_KEY` saved as a sensitive Production and Preview environment variable). The repo includes `vercel.json` and `api/index.ts`. Vercel builds the web app from `web/` and runs the same server handler as a Node serverless function at `/api/*` (`api/index.ts` imports `server/src/app.ts`; `vercel.json` rewrites `/api/:path*` to that function). The Groq key stays server-side in Vercel environment variables and is never bundled into the web build. Verified on the hosted deployment: `/api/health` returns `aiConfigured: true`, `notesAvailable: false`; live `POST /api/parse-debt` returned a parsed draft and live `POST /api/transcribe` returned a transcript.
 
 1. Log in (or create a free Vercel account):
 
