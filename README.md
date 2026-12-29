@@ -2,7 +2,7 @@
 
 A shared "pay later" book on Stellar: a seller records a debt, the buyer confirms it, pays in parts (on-chain USDC or confirmed cash) and builds a repayment history another seller can check. Up to five friends can vouch for an accepted debt by each locking part of the amount in USDC until the buyer pays.
 
-**Live static preview:** https://rehna-jp.github.io/vouch/ — production build of the web app on GitHub Pages. Live on-chain reads, wallet actions, shareable debt/history links and the Circle CCTP top-up card work directly against the testnets. The optional AI and off-chain note routes need the local Node server, so on the static preview those cards show an honest error because the static host has no `/api` server (HTTP 404); run locally with `npm run demo` to use them.
+**Live static preview:** https://rehna-jp.github.io/vouch/ — production build of the web app on GitHub Pages. Live on-chain reads, wallet actions, shareable debt/history links and the Circle CCTP top-up card work directly against the testnets. The optional AI and off-chain note routes need a Node server, so on the static preview those cards show an honest error because the static host has no `/api` server (HTTP 404); run locally with `npm run demo`, or deploy to Vercel (configuration included — see [Host on Vercel](#host-on-vercel)) with `GROQ_API_KEY` set there to use AI entry and voice on the hosted site.
 
 ## Judge verification (60 seconds)
 
@@ -51,7 +51,7 @@ All transactions below are real and returned `SUCCESS` when checked with RPC `ge
 
    ```bash
    cargo test                       # 34 Rust contract tests
-   npm test                         # 39 server + 76 web tests
+   npm test                         # 41 server + 76 web tests
    npm --prefix server run typecheck
    npm --prefix web run build
    ```
@@ -63,9 +63,9 @@ All transactions below are real and returned `SUCCESS` when checked with RPC `ge
 - **Testnet only; no audit.** Not a licensed lender, no mainnet deployment, no KYC/credit model, and no fiat on/off ramp.
 - **30-second grace period** on the deployed contract is a deliberate demo setting passed to the constructor (`__constructor(token, grace_period)`). The contract supports any grace period; the Rust tests use 3 days. Production should deploy with days, not seconds; there is no UI to change it without redeploying.
 - **CCTP top-up:** the burn → Circle attestation → Stellar mint is proven end-to-end with the transactions above, but it is **not** a one-click bridge into Vouch: USDC lands in the selected Stellar G account and the buyer/voucher still presses **Pay with USDC** or **Vouch with USDC** as a separate transaction. Base Sepolia is configured but hidden (not live-verified). Only Ethereum Sepolia is visible. Only injected EIP-1193 EVM wallets are supported (no WalletConnect EVM). Pending top-up records live in browser `localStorage`. A recorded run where bridged USDC is then vouched on a fresh debt is not included.
-- **AI entry / voice** needs the local server (`npm run demo`) and your own Groq key. Real browser microphone recording was not automated in tests; the live speech-to-text check posted a WAV to the same endpoint the browser calls. On the static preview, AI/notes fail honestly because there is no `/api` server.
-- **Off-chain notes** are an unauthenticated local JSON file (`server/data/notes.json`), not a shared multi-user store and not verified on-chain. Anyone who can reach the server can overwrite notes.
-- **A static GitHub Pages preview is provided, not a hosted AI server.** The Groq key is never published; AI/voice/notes need the local server (on the preview those routes return an honest HTTP 404 error).
+- **AI entry / voice** needs the Node server (`npm run demo` locally, or the Vercel serverless wrapper at `api/index.ts` plus a Groq key saved in Vercel's server-side environment variables). Real browser microphone recording was not automated in tests; the live speech-to-text check posted a WAV to the same endpoint the browser calls. On the static preview, AI/notes fail honestly because there is no `/api` server. On Vercel, AI/voice work once `GROQ_API_KEY` is configured there.
+- **Off-chain notes** are an unauthenticated local JSON file (`server/data/notes.json`), not a shared multi-user store and not verified on-chain. Anyone who can reach the server can overwrite notes. On Vercel they are intentionally disabled with an honest HTTP 503 (`notes_unavailable`) because serverless filesystems are not persistent; on-chain debt data is unaffected. A real hosted note store would need a database.
+- **A static GitHub Pages preview is provided, not a hosted AI server.** The Groq key is never published; AI/voice/notes need the local server or the Vercel deployment with `/api`. On the static preview those routes return an honest HTTP 404 error.
 - **Demo video:** optional and not included in the repo.
 - **Known scale limit:** `get_history` loops over one address's debts; fine for this demo, but very long histories could hit transaction footprint limits. Pagination or per-party summaries would be the next step.
 
@@ -219,12 +219,12 @@ Full payment and claim rules:
 The helper is a small server in `server/` (Node 22.12+, TypeScript, `node:http`). It holds no wallet keys and cannot sign or move funds; the AI routes are stateless and do not store the typed message.
 
 - `POST /api/parse-debt` accepts `{ "message": "...", "timeZone": "Europe/Berlin" }` (message 1–2000 characters, request body ≤ 8 KiB) and returns `{ draft: { buyer, amount, currency, item, due }, missing, question, notes, model }`.
-- It calls Groq at `https://api.groq.com/openai/v1/chat/completions` using `GROQ_API_KEY` from `server/.env` only. The default model is `openai/gpt-oss-20b` (overridable with `GROQ_MODEL`) with strict structured outputs: `response_format.json_schema.strict = true`, all five fields required, nullable union types `["string", "null"]`, and `additionalProperties: false`, following https://console.groq.com/docs/structured-outputs. The single user message supplies the server's current UTC time plus the user's timezone/local time so relative dates such as "tomorrow at 6pm" resolve in the user's timezone, and treats the typed message as untrusted data.
+- It calls Groq at `https://api.groq.com/openai/v1/chat/completions` using `GROQ_API_KEY` from `server/.env` locally or from Vercel's server-side environment variables on the hosted deployment. The key is never sent to the browser. The default model is `openai/gpt-oss-20b` (overridable with `GROQ_MODEL`) with strict structured outputs: `response_format.json_schema.strict = true`, all five fields required, nullable union types `["string", "null"]`, and `additionalProperties: false`, following https://console.groq.com/docs/structured-outputs. The single user message supplies the server's current UTC time plus the user's timezone/local time so relative dates such as "tomorrow at 6pm" resolve in the user's timezone, and treats the typed message as untrusted data.
 - The server validates the model output before returning it: `buyer` must be a checksum-valid Stellar G address (otherwise dropped with a note), `amount` must be a positive decimal with at most 7 decimals and is canonicalized, `currency` is normalized to an uppercase code (`$`/`€`/`£` map to USD/EUR/GBP), `item` is whitespace-collapsed and limited to 200 characters, and `due` must be an ISO date-time with an explicit timezone offset in the future (normalized to UTC; past or ambiguous dates are dropped with a note). Any missing or dropped field appears in `missing`, and `question` asks the seller for it in plain language.
 - **Voice input:** `POST /api/transcribe` accepts raw audio (`webm`, `ogg`, `mp4`, `m4a`, `mp3`, `wav` or `flac`, ≤ 2 MiB) with no JSON wrapper, and calls Groq speech-to-text at `https://api.groq.com/openai/v1/audio/transcriptions` using the same server-side `GROQ_API_KEY`. The default model is `whisper-large-v3-turbo` (overridable with `GROQ_TRANSCRIBE_MODEL`), one of the two speech-to-text models listed at https://console.groq.com/docs/speech-to-text (checked 2026-12-28). The server sends a multipart form with `file`, `model`, `response_format=json`, `temperature=0`, trims the transcript, caps it at 2000 characters, and returns only `{ text, model }`. Audio is not stored, logged or written to disk.
 - On `#/create`, the AI card has a **Record voice message** button: the browser uses `MediaRecorder` + `getUserMedia`, shows elapsed time, stops automatically at 30 seconds (or on **Stop and transcribe**), releases the microphone immediately, and sends the clip to `/api/transcribe`. The transcript is appended to the editable **Your message** box; the seller can edit it and press **Fill the form with AI**. Voice input never triggers parsing, signing, or debt creation by itself.
 - The AI card copies the parsed values into the editable form (buyer address, amount, currency, item, local due date/time) and displays the assistant's question, warnings and parsed draft. The currency field is editable but must be `USDC` before recording because the testnet contract only accepts USDC; optional item/seller/buyer names are labelled off-chain and saved after recording. AI never signs: the seller reviews/edits and signs in their own wallet.
-- Honest failure states: if the local server is not running, Vite's `/api` proxy returns a JSON 503 saying which URL it could not reach and how to start it (`npm run demo` or `npm --prefix server start`), instead of a blank HTTP 500. Without `GROQ_API_KEY` the endpoint returns HTTP 503 with a clear message and the UI shows it while the manual form still works. Upstream errors (bad key, rate limit, missing model, timeout, malformed output) map to plain messages without exposing the key or raw upstream text. The key is never sent to the browser; the message is not logged or stored by the server.
+- Honest failure states: if the local server is not running, Vite's `/api` proxy returns a JSON 503 saying which URL it could not reach and how to start it (`npm run demo` or `npm --prefix server start`), instead of a blank HTTP 500. Without `GROQ_API_KEY` the endpoint returns HTTP 503 with a clear message and the UI shows it while the manual form still works. On Vercel, off-chain note requests return an honest HTTP 503 (`notes_unavailable`) because there is no persistent notes database; AI/voice work when `GROQ_API_KEY` is set. Upstream errors (bad key, rate limit, missing model, timeout, malformed output) map to plain messages without exposing the key or raw upstream text. The key is never sent to the browser; the message is not logged or stored by the server.
 - Tests cover request schema/prompt, normalization, missing-field questions, invalid-value dropping, upstream error mapping, body/method validation, honest 503 without a key, voice transcription MIME handling, multipart form fields, transcript trimming/capping, timeout/network/upstream error mapping, the 2 MiB limit, and web voice helpers. Automated server tests use an injected mock fetch; live Groq checks are recorded below.
 
 ### Live Groq check (2026-12-27, model `openai/gpt-oss-20b`)
@@ -340,7 +340,7 @@ npm run flow:live    # optional real testnet walkthrough with local Stellar CLI 
 From `server/`:
 
 ```bash
-npm test             # 39 server tests (notes store + mocked Groq fetch for parse and voice transcription; no network)
+npm test             # 41 server tests (notes store + mocked Groq fetch for parse and voice transcription; no network)
 npm run typecheck    # TypeScript check
 ```
 
@@ -350,7 +350,52 @@ From the repo root:
 npm test             # runs server + web unit tests
 ```
 
-The live static preview at https://rehna-jp.github.io/vouch/ is built with `npm --prefix web run build -- --base=/vouch/` and published from the `gh-pages` branch. Hash routing lets every page work from a static host; the optional `/api` routes only exist when the Node server is running.
+The live static preview at https://rehna-jp.github.io/vouch/ is built with `npm --prefix web run build -- --base=/vouch/` and published from the `gh-pages` branch. Hash routing lets every page work from a static host; the optional `/api` routes only exist when the Node server is running (or on Vercel).
+
+### Host on Vercel
+
+The repo includes `vercel.json` and `api/index.ts`. Vercel builds the web app from `web/` and runs the same server handler as a Node serverless function at `/api/*` (`api/index.ts` imports `server/src/app.ts`; `vercel.json` rewrites `/api/:path*` to that function). The Groq key stays server-side in Vercel environment variables and is never bundled into the web build.
+
+1. Log in (or create a free Vercel account):
+
+   ```bash
+   npx vercel@latest login
+   ```
+
+   Or create a token at https://vercel.com/account/tokens and set `VERCEL_TOKEN` yourself.
+
+2. Link the repo root to a Vercel project:
+
+   ```bash
+   npx vercel@latest link
+   ```
+
+3. Add the Groq key for production (paste it when prompted; it is not printed or committed). Optional model overrides use the same names as `server/.env.example`:
+
+   ```bash
+   npx vercel@latest env add GROQ_API_KEY production
+   # optional:
+   # npx vercel@latest env add GROQ_MODEL production
+   # npx vercel@latest env add GROQ_TRANSCRIBE_MODEL production
+   ```
+
+   You can also add them in the Vercel dashboard under **Project Settings → Environment Variables** (add `GROQ_API_KEY` for Production and, if you use preview deployments, Preview).
+
+4. Deploy:
+
+   ```bash
+   npx vercel@latest --prod
+   ```
+
+5. Check the deployed API:
+
+   ```bash
+   curl -s https://<your-vercel-url>/api/health
+   ```
+
+   Expect `"aiConfigured": true` and `"notesAvailable": false`. Then open `#/create` on the Vercel URL: **Fill the form with AI** and voice transcription call `/api/parse-debt` and `/api/transcribe` on the same deployment. Off-chain item/name notes show an honest `notes_unavailable` error there because Vercel has no persistent notes database; the on-chain debt flow is unaffected.
+
+Local Vercel emulation without logging in: `npx vercel@latest dev --local` (it runs the Vite dev server through `vercel.json` and serves `/api/*` from `api/index.ts`). For local AI testing, export `GROQ_API_KEY` in that shell (for example `set -a; source server/.env; set +a; npx vercel@latest dev --local`) without committing or printing it.
 
 Routes (hash routing, works from any static host):
 
@@ -375,7 +420,7 @@ Honest limits of the web app:
 
 - Names and item details stay off-chain in an unauthenticated local JSON file (see above).
 - Cross-chain top-up is live-verified for burn → mint into the selected Stellar account; the final Pay/Vouch click remains a separate signature, Base Sepolia is hidden, and only injected EVM wallets are supported.
-- AI entry needs the local server and a Groq key; live model wording/casing can vary and the form stays editable because of that.
+- AI entry needs the Node server (local `npm run demo`, or the Vercel deployment with `GROQ_API_KEY` set server-side) and a Groq key; live model wording/casing can vary and the form stays editable because of that.
 - The note save after creating a debt was covered by server/client unit tests and API checks; the browser-signed create flow saves notes client-side after confirmation, and the code path is unit-tested rather than recorded in a specific smoke run.
 - Browser-wallet signing through Stellar Wallets Kit was manually verified with real test wallets (debt #9 and the CCTP mints). Automated headless tests cover opening the branded picker and restoring the connected session. The happy path with a specific extension (e.g. Varial on testnet) needs the extension installed.
 
@@ -469,7 +514,7 @@ cd web && npm test && npm run build
 # or from the repo root: npm test
 ```
 
-Last verified locally (2026-12-29): 34 Rust unit tests pass; 39 server tests and server typecheck pass; 76 web unit tests pass; web production build succeeds (`web/dist`); the live testnet transactions above are `SUCCESS`; the two Circle CCTP transfers were verified complete on Iris and minted on Stellar; and Groq `openai/gpt-oss-20b` plus `whisper-large-v3-turbo` live checks passed. Layer 2 Rust tests cover one and five vouchers, sixth-voucher rejection, voucher top-ups, buyer/seller rejection, vouching at/after `due`, proportional loss with base-unit rounding leftovers (three and five vouchers), partial payment before a claim, pending cash ignored and cleared, partial claim leaving the debt open, full refunds on on-chain and confirmed-cash settlement, double claim, claim timing and authorization, guarantee TTL, and a custom grace period. Layer 1 tests confirm `cancel_cash`, seller cash rejection (`reject_cash`), and buyer history only on acceptance.
+Last verified locally (2026-12-29): 34 Rust unit tests pass; 41 server tests and server typecheck pass; 76 web unit tests pass; web production build succeeds (`web/dist`); `vercel dev --local` serves the Vite app and `/api` function, returning `aiConfigured: true` with a live `POST /api/parse-debt` and `POST /api/transcribe` through the serverless entry; the live testnet transactions above are `SUCCESS`; the two Circle CCTP transfers were verified complete on Iris and minted on Stellar; and Groq `openai/gpt-oss-20b` plus `whisper-large-v3-turbo` live checks passed. Layer 2 Rust tests cover one and five vouchers, sixth-voucher rejection, voucher top-ups, buyer/seller rejection, vouching at/after `due`, proportional loss with base-unit rounding leftovers (three and five vouchers), partial payment before a claim, pending cash ignored and cleared, partial claim leaving the debt open, full refunds on on-chain and confirmed-cash settlement, double claim, claim timing and authorization, guarantee TTL, and a custom grace period. Layer 1 tests confirm `cancel_cash`, seller cash rejection (`reject_cash`), and buyer history only on acceptance.
 
 ## Secrets and safety
 

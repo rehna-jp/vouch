@@ -207,7 +207,16 @@ export function createNoteStore(options: {
       await mkdir(directory, { recursive: true });
       await writeFile(tmpFile, `${JSON.stringify(file, null, 2)}\n`, "utf8");
       await rename(tmpFile, dataFile);
-    } catch {
+    } catch (error) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? (error as { code?: unknown }).code
+          : undefined;
+      if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
+        throw new NoteStoreError(
+          "Off-chain notes cannot be written on this deployment because its filesystem is read-only. On-chain debt data is unaffected; run locally with `npm run demo` to use off-chain notes.",
+        );
+      }
       throw new NoteStoreError("Could not save the local off-chain note store.");
     }
   }

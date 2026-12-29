@@ -36,7 +36,18 @@ export interface VouchServerOptions {
   now?: () => Date;
   /** Off-chain note JSON file. Defaults to VOUCH_DATA_FILE or server/data/notes.json. */
   dataFile?: string;
+  /**
+   * Disable the file-backed off-chain note routes. Defaults to true on
+   * hosted serverless runtimes (Vercel/AWS Lambda), whose filesystems are not
+   * persistent.
+   */
+  disableNotes?: boolean;
 }
+
+export type VouchHandler = (
+  req: IncomingMessage,
+  res: ServerResponse,
+) => Promise<void>;
 
 class HttpError extends Error {
   readonly status: number;
@@ -76,7 +87,47 @@ function sendError(
   sendJson(res, status, { error: { code, message } });
 }
 
+/** Vercel's Node runtime pre-parses some request bodies into req.body. */
+function getParsedBody(req: IncomingMessage): unknown {
+  try {
+    return (req as IncomingMessage & { body?: unknown }).body;
+  } catch {
+    throw new HttpError(400, "bad_request", "Send valid JSON.");
+  }
+}
+
+function parsedBodyText(req: IncomingMessage): string | null {
+  const body = getParsedBody(req);
+  if (body === undefined) return null;
+  if (typeof body === "string") return body;
+  if (Buffer.isBuffer(body)) return body.toString("utf8");
+  if (body instanceof Uint8Array) return Buffer.from(body).toString("utf8");
+  try {
+    return JSON.stringify(body);
+  } catch {
+    throw new HttpError(400, "bad_request", "Could not read the request body.");
+  }
+}
+
 function readBody(req: IncomingMessage): Promise<string> {
+  try {
+    const parsed = parsedBodyText(req);
+    if (parsed !== null) {
+      if (Buffer.byteLength(parsed, "utf8") > MAX_BODY_BYTES) {
+        return Promise.reject(
+          new HttpError(
+            413,
+            "payload_too_large",
+            "The request body is too large (limit 8 KiB).",
+          ),
+        );
+      }
+      return Promise.resolve(parsed);
+    }
+  } catch (error) {
+    return Promise.reject(error);
+  }
+
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -114,6 +165,30 @@ function readBinaryBody(
   maxBytes: number,
   limitLabel: string,
 ): Promise<Buffer> {
+  const parsed = getParsedBody(req);
+  let parsedBuffer: Buffer | null = null;
+  if (Buffer.isBuffer(parsed)) {
+    parsedBuffer = parsed;
+  } else if (parsed instanceof Uint8Array) {
+    parsedBuffer = Buffer.from(parsed);
+  } else if (parsed instanceof ArrayBuffer) {
+    parsedBuffer = Buffer.from(parsed);
+  } else if (typeof parsed === "string") {
+    parsedBuffer = Buffer.from(parsed);
+  }
+  if (parsedBuffer !== null) {
+    if (parsedBuffer.length > maxBytes) {
+      return Promise.reject(
+        new HttpError(
+          413,
+          "payload_too_large",
+          `The request body is too large (limit ${limitLabel}).`,
+        ),
+      );
+    }
+    return Promise.resolve(parsedBuffer);
+  }
+
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -181,12 +256,17 @@ function validateTimeZone(value: unknown): string {
 }
 
 /**
- * Small local API for Layer 3 AI entry and optional off-chain item/name notes.
- * It has no wallet keys, never signs and never moves money. The AI route only
- * parses text into a draft and never stores the message. The Groq key is read
- * from server-side env only.
+ * Request handler for the small API: Layer 3 AI entry and optional off-chain
+ * item/name notes. It has no wallet keys, never signs and never moves money.
+ * The AI route only parses text into a draft and never stores the message.
+ * The Groq key is read from server-side env only.
+ *
+ * Exported separately from createVouchServer so it can also run as a Vercel
+ * serverless function (api/[...path].ts) without changing local behavior.
  */
-export function createVouchServer(options: VouchServerOptions = {}): Server {
+export function createVouchHandler(
+  options: VouchServerOptions = {},
+): VouchHandler {
   const env = options.env ?? process.env;
   const fetchImpl = options.fetchImpl ?? fetch;
   const clock = options.now ?? (() => new Date());
@@ -197,7 +277,18 @@ export function createVouchServer(options: VouchServerOptions = {}): Server {
   const dataFile =
     options.dataFile ??
     ((env.VOUCH_DATA_FILE ?? "").trim() || DEFAULT_DATA_FILE);
-  const noteStore = createNoteStore({ dataFile, now: clock });
+  const hostedRuntime = [
+    "VERCEL",
+    "VERCEL_ENV",
+    "VERCEL_URL",
+    "VERCEL_REGION",
+    "NOW_REGION",
+    "AWS_LAMBDA_FUNCTION_NAME",
+  ].some((key) => (env[key] ?? "").trim().length > 0);
+  const notesDisabled = options.disableNotes ?? hostedRuntime;
+  const noteStore = notesDisabled
+    ? null
+    : createNoteStore({ dataFile, now: clock });
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -217,6 +308,7 @@ export function createVouchServer(options: VouchServerOptions = {}): Server {
         ok: true,
         service: "vouch-server",
         aiConfigured: apiKey.length > 0,
+        notesAvailable: !notesDisabled,
         model,
       });
       return;
@@ -334,6 +426,15 @@ export function createVouchServer(options: VouchServerOptions = {}): Server {
         );
         return;
       }
+      if (noteStore === null) {
+        sendError(
+          res,
+          503,
+          "notes_unavailable",
+          "Off-chain item and name notes are unavailable on this hosted deployment because it has no persistent notes database. The on-chain debt still works normally; run locally with `npm run demo` to use off-chain notes.",
+        );
+        return;
+      }
       let rawId: string;
       try {
         rawId = decodeURIComponent(noteMatch[1] ?? "");
@@ -365,8 +466,10 @@ export function createVouchServer(options: VouchServerOptions = {}): Server {
     sendError(res, 404, "not_found", "Unknown API route.");
   };
 
-  return createServer((req, res) => {
-    handle(req, res).catch((error: unknown) => {
+  return async (req, res) => {
+    try {
+      await handle(req, res);
+    } catch (error: unknown) {
       if (res.headersSent) {
         res.end();
         return;
@@ -397,6 +500,13 @@ export function createVouchServer(options: VouchServerOptions = {}): Server {
         "internal_error",
         "The server hit an unexpected error. Try again or fill in the form manually.",
       );
-    });
+    }
+  };
+}
+
+export function createVouchServer(options: VouchServerOptions = {}): Server {
+  const handler = createVouchHandler(options);
+  return createServer((req, res) => {
+    void handler(req, res);
   });
 }

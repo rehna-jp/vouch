@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { AddressInfo } from "node:net";
-import { createVouchServer, type VouchServerOptions } from "./app.js";
+import {
+  createVouchHandler,
+  createVouchServer,
+  type VouchServerOptions,
+} from "./app.js";
 import { DEFAULT_MODEL } from "./parse.js";
 
 const NOW = new Date("2026-12-27T15:00:00.000Z");
@@ -79,6 +84,7 @@ test("GET /api/health reports AI configuration without exposing the key", async 
       ok: true,
       service: "vouch-server",
       aiConfigured: false,
+      notesAvailable: true,
       model: DEFAULT_MODEL,
     });
   });
@@ -416,6 +422,79 @@ test("off-chain note store corruption returns an honest 500 without leaking file
     });
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Vercel deployments report notes unavailable and never touch the filesystem", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "vouch-vercel-notes-"));
+  const dataFile = path.join(dir, "notes.json");
+  try {
+    await withServer({ env: { VERCEL: "1" }, dataFile }, async (baseUrl) => {
+      const health = await fetch(`${baseUrl}/api/health`);
+      const healthBody = (await health.json()) as { notesAvailable: boolean };
+      assert.equal(healthBody.notesAvailable, false);
+
+      for (const method of ["GET", "PUT"]) {
+        const response = await fetch(`${baseUrl}/api/debts/5/note`, {
+          method,
+          ...(method === "PUT"
+            ? {
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ item: "Lunch" }),
+              }
+            : {}),
+        });
+        assert.equal(response.status, 503);
+        const body = (await response.json()) as {
+          error: { code: string; message: string };
+        };
+        assert.equal(body.error.code, "notes_unavailable");
+        assert.match(body.error.message, /no persistent notes database/);
+      }
+    });
+
+    const exists = await access(dataFile).then(
+      () => true,
+      () => false,
+    );
+    assert.equal(exists, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("serverless handler accepts a Vercel-style pre-parsed JSON request body", async () => {
+  const handler = createVouchHandler({
+    env: { GROQ_API_KEY: "server-secret-key" },
+    fetchImpl: okFetch(),
+    now: () => NOW,
+  });
+  const server = createServer((req, res) => {
+    if (req.url === "/api/parse-debt" && req.method === "POST") {
+      (req as IncomingMessage & { body?: unknown }).body = {
+        message: "Lunch 25.50 USDC for the buyer tomorrow",
+        timeZone: "Europe/Berlin",
+      };
+    }
+    void handler(req, res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/parse-debt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ignored: true }),
+    });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      draft: { amount: string | null; item: string | null };
+    };
+    assert.equal(body.draft.amount, "25.5");
+    assert.equal(body.draft.item, "Lunch");
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 
