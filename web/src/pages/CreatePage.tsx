@@ -13,6 +13,7 @@ import { createDebt, validateCreateDebt } from "../lib/actions";
 import { MAX_RECORDING_SECONDS, appendTranscript } from "../lib/audio";
 import { messageOf } from "../lib/errors";
 import {
+  NoteError,
   buildNoteInput,
   saveDebtNote,
   type DebtNote,
@@ -77,7 +78,7 @@ type NoteSaveState =
   | { kind: "none" }
   | { kind: "saving" }
   | { kind: "saved"; note: DebtNote }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; code?: string };
 
 export function CreatePage() {
   return (
@@ -87,11 +88,12 @@ export function CreatePage() {
         <h1 className="page-title">Record a debt for a buyer.</h1>
         <p className="page-lede">
           You are the seller. The buyer, amount and due date go on-chain. Item
-          and names stay off-chain: after the on-chain debt confirms, the local
-          server saves the optional note to its off-chain store. It is not
-          written to Stellar and not verified by the contract. Nothing moves
-          until you sign in your wallet, and the buyer must accept before the
-          debt counts on their public history.
+          and names stay off-chain: after the on-chain debt confirms, a local
+          Vouch server saves the optional note to its off-chain store (the
+          hosted demo has no persistent notes store, so these fields are not
+          saved there). They are never written to Stellar or verified by the
+          contract. Nothing moves until you sign in your wallet, and the buyer
+          must accept before the debt counts on their public history.
         </p>
       </div>
       <CreateBody />
@@ -194,7 +196,11 @@ function CreateFlow() {
       }
     } catch (saveError) {
       if (noteRequestRef.current === requestId) {
-        setNoteState({ kind: "error", message: messageOf(saveError) });
+        setNoteState({
+          kind: "error",
+          message: messageOf(saveError),
+          code: saveError instanceof NoteError ? saveError.code : undefined,
+        });
       }
     }
   };
@@ -481,9 +487,10 @@ function CreateFlow() {
             aria-describedby="create-item-hint"
           />
           <p id="create-item-hint" className="field-hint">
-            Saved after recording to the local off-chain note store on the
-            Vouch server. It is not written to Stellar and the contract cannot
-            verify it. Anyone with server access can change the note.
+            Saved after recording to the local off-chain note store when you
+            run the Vouch server locally. On the hosted demo (no persistent
+            notes database) this field is not saved. It is never written to
+            Stellar and the contract cannot verify it.
           </p>
         </div>
 
@@ -522,8 +529,9 @@ function CreateFlow() {
           </div>
         </div>
         <p className="field-hint field-pair-hint">
-          Names stay off-chain with the item note and are saved only after the
-          on-chain debt confirms. Leave them blank to save nothing off-chain.
+          Names stay off-chain with the item note and are saved after the
+          on-chain debt confirms when a local notes server is running. They are
+          not saved on the hosted demo.
         </p>
 
         <label className={`check-card${demo ? " is-checked" : ""}`}>
@@ -878,7 +886,15 @@ function CreatedPanel({
             .
           </p>
         ) : null}
-        {noteState.kind === "error" ? (
+        {noteState.kind === "error" && noteState.code === "unavailable" ? (
+          <p className="note-status" role="status">
+            On-chain debt recorded. Off-chain item and names were not saved
+            because this hosted demo has no persistent notes database. The
+            on-chain debt is complete and unaffected; run locally with{" "}
+            <code>npm run demo</code> to use optional off-chain notes.
+          </p>
+        ) : null}
+        {noteState.kind === "error" && noteState.code !== "unavailable" ? (
           <div className="warning-box note-save-error" role="alert">
             <span className="warning-icon" aria-hidden="true">!</span>
             <div>
@@ -896,7 +912,7 @@ function CreatedPanel({
             </div>
           </div>
         ) : null}
-        {hasNote && noteState.kind !== "error" ? (
+        {hasNote && !(noteState.kind === "error" && noteState.code !== "unavailable") ? (
           <p className="fine-print">
             Item and names are stored separately from the Stellar transaction in
             the server&apos;s local note file. They never go on-chain and are not

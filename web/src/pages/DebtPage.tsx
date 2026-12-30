@@ -1467,7 +1467,16 @@ function OffChainNoteCard({
         </p>
       ) : null}
 
-      {state.kind === "error" ? (
+      {state.kind === "error" && state.code === "unavailable" ? (
+        <p className="note-empty">
+          Off-chain item and names are not available on this hosted demo
+          because it has no persistent notes database. The on-chain debt above
+          is live and authoritative. Run locally with{" "}
+          <code>npm run demo</code> to use optional off-chain notes.
+        </p>
+      ) : null}
+
+      {state.kind === "error" && state.code !== "unavailable" ? (
         <div className="warning-box" role="alert">
           <span className="warning-icon" aria-hidden="true">!</span>
           <div>

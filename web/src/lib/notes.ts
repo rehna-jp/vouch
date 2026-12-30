@@ -89,6 +89,14 @@ function serverErrorMessage(payload: unknown): string | null {
   return typeof message === "string" && message.trim() ? message : null;
 }
 
+function serverErrorCode(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const error = (payload as { error?: unknown }).error;
+  if (typeof error !== "object" || error === null) return null;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && code.trim() ? code : null;
+}
+
 async function requestNote(
   debtId: bigint | number | string,
   init: RequestInit,
@@ -139,10 +147,16 @@ async function requestNote(
   }
 
   if (!response.ok) {
+    const unavailable =
+      response.status === 503 &&
+      serverErrorCode(payload) === "notes_unavailable";
     throw new NoteError(
       serverErrorMessage(payload) ??
         `The off-chain note request failed (HTTP ${response.status}).`,
-      { code: "server_error", status: response.status },
+      {
+        code: unavailable ? "unavailable" : "server_error",
+        status: response.status,
+      },
     );
   }
 

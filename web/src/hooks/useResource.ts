@@ -3,8 +3,16 @@ import { messageOf } from "../lib/errors";
 
 export type ResourceState<T> =
   | { kind: "loading" }
-  | { kind: "error"; message: string }
+  | { kind: "error"; message: string; code?: string }
   | { kind: "ready"; data: T; refreshing: boolean };
+
+function errorCodeOf(error: unknown): string | undefined {
+  if (error && typeof error === "object") {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string" && code.trim()) return code;
+  }
+  return undefined;
+}
 
 /**
  * Loads async data keyed by `key`. Keeps showing ready data while a reload is
@@ -41,7 +49,14 @@ export function useResource<T>(
       })
       .catch((error: unknown) => {
         if (!active || controller.signal.aborted) return;
-        setEntry({ key, state: { kind: "error", message: messageOf(error) } });
+        setEntry({
+          key,
+          state: {
+            kind: "error",
+            message: messageOf(error),
+            code: errorCodeOf(error),
+          },
+        });
       });
 
     return () => {

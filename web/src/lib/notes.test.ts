@@ -161,3 +161,51 @@ test("note client surfaces honest server, network, timeout and bad-response erro
       error instanceof NoteError && error.code === "bad_response",
   );
 });
+
+test("hosted notes_unavailable 503 is mapped to an unavailable NoteError", async () => {
+  const unavailableFetch = (async () =>
+    jsonResponse(
+      {
+        error: {
+          code: "notes_unavailable",
+          message:
+            "Off-chain item and name notes are unavailable on this hosted deployment because it has no persistent notes database.",
+        },
+      },
+      503,
+    )) as typeof fetch;
+
+  for (const action of [
+    () => fetchDebtNote(5, { fetchImpl: unavailableFetch }),
+    () =>
+      saveDebtNote(
+        5,
+        { item: "Lunch", sellerName: null, buyerName: null },
+        { fetchImpl: unavailableFetch },
+      ),
+  ]) {
+    await assert.rejects(
+      action,
+      (error: unknown) =>
+        error instanceof NoteError &&
+        error.code === "unavailable" &&
+        error.status === 503 &&
+        /no persistent notes database/.test(error.message),
+    );
+  }
+
+  await assert.rejects(
+    () =>
+      fetchDebtNote(5, {
+        fetchImpl: (async () =>
+          jsonResponse(
+            { error: { code: "other_code", message: "Other server error" } },
+            503,
+          )) as typeof fetch,
+      }),
+    (error: unknown) =>
+      error instanceof NoteError &&
+      error.code === "server_error" &&
+      error.status === 503,
+  );
+});
