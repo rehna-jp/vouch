@@ -2,7 +2,8 @@
 
 A shared "pay later" book on Stellar: a seller records a debt, the buyer confirms it, pays in parts (on-chain USDC or confirmed cash) and builds a repayment history another seller can check. Up to five friends can vouch for an accepted debt by each locking part of the amount in USDC until the buyer pays.
 
-**Live app (Vercel, AI enabled):** https://vouch-five-chi.vercel.app/ — production web app plus the `/api` serverless function on Vercel. Live on-chain reads, wallet actions, shareable debt/history links, the Circle CCTP top-up card, AI entry and voice transcription work there (`GROQ_API_KEY` is stored server-side in Vercel environment variables, never in the repo). Off-chain item/name notes return an honest HTTP 503 (`notes_unavailable`) on Vercel because there is no persistent notes database; on-chain debt data is unaffected. **Static GitHub Pages preview (no API):** https://rehna-jp.github.io/vouch/ — same web app on a static host, where AI/notes cards show an honest error (HTTP 404).
+**Live app (Vercel, AI enabled):** https://vouch-five-chi.vercel.app/ — production web app plus the `/api` serverless function on Vercel. Live on-chain reads, wallet actions, shareable debt/history links, the Circle CCTP top-up card, AI entry and voice transcription work there (`GROQ_API_KEY` is stored server-side in Vercel environment variables, never in the repo). Off-chain item/name notes return an honest HTTP 503 (`notes_unavailable`) on Vercel because there is no persistent notes database; on-chain debt data is unaffected. **Static GitHub Pages preview (no API):** https://rehna-jp.github.io/vouch/ — same web app on a static host, where AI/notes cards show an honest error (HTTP 404).  
+**Demo video:** https://youtu.be/Mov0rqUfxIk
 
 ## Judge verification (60 seconds)
 
@@ -66,7 +67,7 @@ All transactions below are real and returned `SUCCESS` when checked with RPC `ge
 - **AI entry / voice** needs the Node server (`npm run demo` locally, or the Vercel serverless wrapper at `api/index.ts` plus a Groq key saved in Vercel's server-side environment variables). Real browser microphone recording was not automated in tests; the live speech-to-text check posted a WAV to the same endpoint the browser calls. On the static preview, AI/notes fail honestly because there is no `/api` server. On Vercel, AI/voice work once `GROQ_API_KEY` is configured there.
 - **Off-chain notes** are an unauthenticated local JSON file (`server/data/notes.json`), not a shared multi-user store and not verified on-chain. Anyone who can reach the server can overwrite notes. On Vercel they are intentionally disabled with an honest HTTP 503 (`notes_unavailable`) because serverless filesystems are not persistent; on-chain debt data is unaffected. A real hosted note store would need a database.
 - **A static GitHub Pages preview is provided, not a hosted AI server.** The Groq key is never published; AI/voice/notes need the local server or the Vercel deployment with `/api`. On the static preview those routes return an honest HTTP 404 error.
-- **Demo video:** optional and not included in the repo.
+- **Demo video:** https://youtu.be/Mov0rqUfxIk (5:39 walkthrough on an unlisted YouTube link; no video file is stored in the repo).
 - **Known scale limit:** `get_history` loops over one address's debts; fine for this demo, but very long histories could hit transaction footprint limits. Pagination or per-party summaries would be the next step.
 
 ## What it does and who it is for
