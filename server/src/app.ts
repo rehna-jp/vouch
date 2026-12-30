@@ -42,6 +42,29 @@ export interface VouchServerOptions {
    * persistent.
    */
   disableNotes?: boolean;
+  /**
+   * In-memory per-IP fixed-window limit for the AI routes. Defaults to
+   * VOUCH_AI_RATE_LIMIT_MAX (20) requests per VOUCH_AI_RATE_LIMIT_WINDOW_MS
+   * (60_000 ms). Set maxRequests to 0 to disable. Note: on serverless hosts
+   * this only limits requests handled by the same warm instance.
+   */
+  rateLimit?: { maxRequests?: number; windowMs?: number };
+}
+
+function envPositiveInt(value: string | undefined, fallback: number): number {
+  const parsed = Number.parseInt((value ?? "").trim(), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function clientIp(req: IncomingMessage): string {
+  const forwarded = req.headers["x-forwarded-for"];
+  const forwardedRaw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  const firstForwarded = forwardedRaw?.split(",")[0]?.trim();
+  if (firstForwarded) return firstForwarded;
+  const realIp = req.headers["x-real-ip"];
+  const realRaw = Array.isArray(realIp) ? realIp[0] : realIp;
+  if (realRaw?.trim()) return realRaw.trim();
+  return req.socket.remoteAddress ?? "unknown";
 }
 
 export type VouchHandler = (
@@ -289,6 +312,53 @@ export function createVouchHandler(
   const noteStore = notesDisabled
     ? null
     : createNoteStore({ dataFile, now: clock });
+  const rateLimitMax =
+    options.rateLimit?.maxRequests ??
+    envPositiveInt(env.VOUCH_AI_RATE_LIMIT_MAX, 20);
+  const rateLimitWindowMs =
+    options.rateLimit?.windowMs ??
+    envPositiveInt(env.VOUCH_AI_RATE_LIMIT_WINDOW_MS, 60_000);
+  const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  /** Returns false after sending a 429 when the caller is over the limit. */
+  const enforceAiRateLimit = (
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): boolean => {
+    if (rateLimitMax <= 0) return true;
+    const key = clientIp(req);
+    const nowMs = clock().getTime();
+    let bucket = rateLimitBuckets.get(key);
+    if (!bucket || bucket.resetAt <= nowMs) {
+      bucket = { count: 0, resetAt: nowMs + rateLimitWindowMs };
+      rateLimitBuckets.set(key, bucket);
+    }
+    bucket.count += 1;
+    if (bucket.count > rateLimitMax) {
+      const seconds = Math.max(
+        1,
+        Math.ceil((bucket.resetAt - nowMs) / 1000),
+      );
+      sendJson(
+        res,
+        429,
+        {
+          error: {
+            code: "rate_limited",
+            message: `Too many AI requests from this address. Wait ${seconds} seconds and try again, or fill in the form manually.`,
+          },
+        },
+        { "Retry-After": String(seconds) },
+      );
+      return false;
+    }
+    if (rateLimitBuckets.size > 1000) {
+      for (const [bucketKey, entry] of rateLimitBuckets) {
+        if (entry.resetAt <= nowMs) rateLimitBuckets.delete(bucketKey);
+      }
+    }
+    return true;
+  };
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -333,6 +403,7 @@ export function createVouchHandler(
         );
         return;
       }
+      if (!enforceAiRateLimit(req, res)) return;
 
       const format = normalizeAudioContentType(req.headers["content-type"]);
       if (!format) {
@@ -381,6 +452,7 @@ export function createVouchHandler(
         );
         return;
       }
+      if (!enforceAiRateLimit(req, res)) return;
 
       const body = parseJsonObject(await readBody(req));
       if (typeof body.message !== "string") {

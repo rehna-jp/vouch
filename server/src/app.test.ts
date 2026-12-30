@@ -498,6 +498,99 @@ test("serverless handler accepts a Vercel-style pre-parsed JSON request body", a
   }
 });
 
+test("AI routes rate limit per IP, share the bucket and reset after the window", async () => {
+  let clockMs = NOW.getTime();
+  const captured = { count: 0 };
+  await withServer(
+    {
+      env: { GROQ_API_KEY: "server-secret-key" },
+      fetchImpl: okFetch(captured),
+      now: () => new Date(clockMs),
+      rateLimit: { maxRequests: 2, windowMs: 60_000 },
+    },
+    async (baseUrl) => {
+      for (let i = 0; i < 2; i += 1) {
+        const ok = await postParse(baseUrl, { message: "Lunch 10 USDC" });
+        assert.equal(ok.status, 200);
+      }
+      assert.equal(captured.count, 2);
+
+      const limited = await postParse(baseUrl, { message: "Lunch 10 USDC" });
+      assert.equal(limited.status, 429);
+      assert.equal(limited.headers.get("retry-after"), "60");
+      const limitedBody = (await limited.json()) as {
+        error: { code: string; message: string };
+      };
+      assert.equal(limitedBody.error.code, "rate_limited");
+      assert.match(limitedBody.error.message, /Too many AI requests/);
+      assert.equal(captured.count, 2);
+
+      // The same bucket applies across both AI routes for the same IP.
+      const shared = await fetch(`${baseUrl}/api/transcribe`, {
+        method: "POST",
+        headers: { "Content-Type": "audio/webm;codecs=opus" },
+        body: new Uint8Array([1, 2, 3]),
+      });
+      assert.equal(shared.status, 429);
+      assert.equal(captured.count, 2);
+
+      // A different client IP has its own bucket.
+      const otherIp = await fetch(`${baseUrl}/api/parse-debt`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-forwarded-for": "203.0.113.9, 10.0.0.1",
+        },
+        body: JSON.stringify({ message: "Lunch 10 USDC" }),
+      });
+      assert.equal(otherIp.status, 200);
+      assert.equal(captured.count, 3);
+
+      clockMs += 60_001;
+      const afterReset = await postParse(baseUrl, { message: "Lunch 10 USDC" });
+      assert.equal(afterReset.status, 200);
+      assert.equal(captured.count, 4);
+    },
+  );
+});
+
+test("AI rate limit can be configured from env and disabled with 0", async () => {
+  await withServer(
+    {
+      env: {
+        GROQ_API_KEY: "server-secret-key",
+        VOUCH_AI_RATE_LIMIT_MAX: "1",
+        VOUCH_AI_RATE_LIMIT_WINDOW_MS: "5000",
+      },
+      fetchImpl: okFetch(),
+    },
+    async (baseUrl) => {
+      assert.equal((await postParse(baseUrl, { message: "Lunch 10 USDC" })).status, 200);
+      const limited = await postParse(baseUrl, { message: "Lunch 10 USDC" });
+      assert.equal(limited.status, 429);
+      assert.equal(limited.headers.get("retry-after"), "5");
+    },
+  );
+
+  await withServer(
+    {
+      env: {
+        GROQ_API_KEY: "server-secret-key",
+        VOUCH_AI_RATE_LIMIT_MAX: "0",
+      },
+      fetchImpl: okFetch(),
+    },
+    async (baseUrl) => {
+      for (let i = 0; i < 5; i += 1) {
+        assert.equal(
+          (await postParse(baseUrl, { message: "Lunch 10 USDC" })).status,
+          200,
+        );
+      }
+    },
+  );
+});
+
 test("unknown routes and wrong methods return JSON errors", async () => {
   await withServer({ env: {} }, async (baseUrl) => {
     const missing = await fetch(`${baseUrl}/api/nope`);
